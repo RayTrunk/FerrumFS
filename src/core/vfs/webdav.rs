@@ -9,7 +9,7 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 
-use super::s3::{BufferedHttpPutWriter, BytesStreamReader};
+use super::io::{BufferedHttpPutWriter, BytesStreamReader};
 use super::{
     BoxAsyncRead, BoxAsyncWrite, Capabilities, Entry, EntryKind, FileSystem, Protocol, VfsError,
     VfsPath,

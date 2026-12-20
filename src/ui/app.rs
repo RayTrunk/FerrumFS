@@ -131,6 +131,7 @@ pub struct QuickConnectResult {
 }
 
 /// Complete Elm-architecture messages for `FerrumApp`.
+#[derive(Clone)]
 pub enum Message {
     Pane(PaneMessage),
     Drawer(DrawerMessage),
@@ -185,7 +186,7 @@ pub enum Message {
     PollSnapshot {
         jobs: Vec<TransferSnapshot>,
         locked_event: Option<LockReason>,
-        conflict: Option<ConflictPrompt>,
+        conflict: Option<Arc<std::sync::Mutex<Option<ConflictPrompt>>>>,
     },
     DismissStatus,
 }
@@ -213,69 +214,6 @@ pub struct FerrumApp {
     vault_unlocked: bool,
     status_toast: Option<String>,
     _watchdog: tokio::task::JoinHandle<()>,
-}
-
-impl Clone for Message {
-    fn clone(&self) -> Self {
-        match self {
-            Message::PollSnapshot { .. } => Message::PollTick,
-            other => {
-                // Delegate for all cloneable variants via explicit helper
-                other.clone_safe()
-            }
-        }
-    }
-}
-
-impl Message {
-    fn clone_safe(&self) -> Self {
-        match self {
-            Message::Pane(v) => Message::Pane(v.clone()),
-            Message::Drawer(v) => Message::Drawer(v.clone()),
-            Message::Conflict(v) => Message::Conflict(v.clone()),
-            Message::KeyPressed(k, m) => Message::KeyPressed(k.clone(), *m),
-            Message::ToggleTheme => Message::ToggleTheme,
-            Message::ToggleKeymap => Message::ToggleKeymap,
-            Message::CopySelection => Message::CopySelection,
-            Message::MoveSelection => Message::MoveSelection,
-            Message::OpenQuickConnect => Message::OpenQuickConnect,
-            Message::OpenSettings => Message::OpenSettings,
-            Message::OpenAbout => Message::OpenAbout,
-            Message::SetThemeMode(m) => Message::SetThemeMode(*m),
-            Message::CloseModal => Message::CloseModal,
-            Message::NewFolderNameChanged(v) => Message::NewFolderNameChanged(v.clone()),
-            Message::NewFolderConfirm => Message::NewFolderConfirm,
-            Message::QuickProtocolChanged(v) => Message::QuickProtocolChanged(*v),
-            Message::QuickHostChanged(v) => Message::QuickHostChanged(v.clone()),
-            Message::QuickPortChanged(v) => Message::QuickPortChanged(v.clone()),
-            Message::QuickUserChanged(v) => Message::QuickUserChanged(v.clone()),
-            Message::QuickPassChanged(v) => Message::QuickPassChanged(v.clone()),
-            Message::QuickPathChanged(v) => Message::QuickPathChanged(v.clone()),
-            Message::QuickConnectSubmit => Message::QuickConnectSubmit,
-            Message::QuickConnectFinished(v) => Message::QuickConnectFinished(v.clone()),
-            Message::OpenVaultModal => Message::OpenVaultModal,
-            Message::LockVaultNow => Message::LockVaultNow,
-            Message::VaultPathChanged(v) => Message::VaultPathChanged(v.clone()),
-            Message::VaultPassChanged(v) => Message::VaultPassChanged(v.clone()),
-            Message::VaultToggleCreate(v) => Message::VaultToggleCreate(*v),
-            Message::VaultAutoLockChanged(v) => Message::VaultAutoLockChanged(*v),
-            Message::VaultSubmit => Message::VaultSubmit,
-            Message::VaultActionFinished(v) => Message::VaultActionFinished(v.clone()),
-            Message::VaultLockedEvent(v) => Message::VaultLockedEvent(*v),
-            Message::StartImportFileZilla => Message::StartImportFileZilla,
-            Message::StartImportWinScp => Message::StartImportWinScp,
-            Message::ImportActionCycle(v) => Message::ImportActionCycle(*v),
-            Message::ImportCommit => Message::ImportCommit,
-            Message::ImportCommitFinished(v) => Message::ImportCommitFinished(v.clone()),
-            Message::DirLoaded(a, b, c) => Message::DirLoaded(*a, b.clone(), c.clone()),
-            Message::FsOpFinished(a, b) => Message::FsOpFinished(*a, b.clone()),
-            Message::ToggleBookmarks => Message::ToggleBookmarks,
-            Message::BookmarksLoaded(v) => Message::BookmarksLoaded(v.clone()),
-            Message::ConnectBookmark(v) => Message::ConnectBookmark(*v),
-            Message::PollTick | Message::PollSnapshot { .. } => Message::PollTick,
-            Message::DismissStatus => Message::DismissStatus,
-        }
-    }
 }
 
 impl std::fmt::Debug for Message {
@@ -847,7 +785,7 @@ impl FerrumApp {
                     |(jobs, locked_event, conflict)| Message::PollSnapshot {
                         jobs,
                         locked_event,
-                        conflict,
+                        conflict: conflict.map(|p| Arc::new(std::sync::Mutex::new(Some(p)))),
                     },
                 )
             }
@@ -857,7 +795,10 @@ impl FerrumApp {
                 conflict,
             } => {
                 self.transfer_jobs = jobs;
-                if let Some(prompt) = conflict {
+                if let Some(slot) = conflict
+                    && let Ok(mut guard) = slot.lock()
+                    && let Some(prompt) = guard.take()
+                {
                     let id = prompt.transfer_id;
                     let state = ConflictDialogState {
                         source_name: prompt.source.name.clone(),

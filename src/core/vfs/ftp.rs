@@ -284,7 +284,7 @@ impl FileSystem for FtpFs {
         let stream_arc = self.stream.clone();
         let path_owned = path.clone();
 
-        Ok(Box::pin(super::s3::BufferedHttpPutWriter::new(
+        Ok(Box::pin(super::io::BufferedHttpPutWriter::new(
             move |payload: bytes::Bytes| async move {
                 let mut ftp = stream_arc.lock().await;
                 if offset > 0 {

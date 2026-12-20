@@ -107,18 +107,11 @@ pub fn build_ssh_args(host: &str, port: u16, username: &str, remote_path: &str) 
 
 /// Build the SSH command string used by shell-based OS fallback terminals.
 pub fn build_ssh_command(host: &str, port: u16, username: &str, remote_path: &str) -> String {
-    let user_host = if username.is_empty() {
-        host.to_string()
-    } else {
-        format!("{username}@{host}")
-    };
-    let port_arg = if port != 22 && port != 0 {
-        format!(" -p {port}")
-    } else {
-        String::new()
-    };
-    let escaped_path = remote_path.replace('\'', "'\\''");
-    format!("ssh{port_arg} -t {user_host} \"cd '{escaped_path}' && exec $SHELL -l\"")
+    let mut args = build_ssh_args(host, port, username, remote_path);
+    if let Some(last) = args.last_mut() {
+        *last = format!("\"{last}\"");
+    }
+    args.join(" ")
 }
 
 /// Build CLI arguments for launching GPU-accelerated FAROTERM branded as **FerrumTerm**.

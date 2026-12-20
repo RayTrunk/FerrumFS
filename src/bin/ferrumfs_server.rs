@@ -4,7 +4,6 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
@@ -161,7 +160,6 @@ impl ServerConfig {
 #[derive(Debug, Clone)]
 struct FerrumUser {
     username: String,
-    root_dir: PathBuf,
     readonly: bool,
 }
 
@@ -205,7 +203,6 @@ impl Authenticator<FerrumUser> for ConfigAuthenticator {
         if entry.anonymous {
             return Ok(FerrumUser {
                 username: entry.username.clone(),
-                root_dir: entry.root_dir.clone(),
                 readonly: entry.readonly,
             });
         }
@@ -220,7 +217,6 @@ impl Authenticator<FerrumUser> for ConfigAuthenticator {
 
         Ok(FerrumUser {
             username: entry.username.clone(),
-            root_dir: entry.root_dir.clone(),
             readonly: entry.readonly,
         })
     }
@@ -289,7 +285,7 @@ impl StorageBackend<FerrumUser> for PerUserFs {
         path: P,
     ) -> StorageResult<Self::Metadata> {
         let fs = self.backend_for(user)?;
-        StorageBackend::metadata(fs.as_ref(), &unftp_sbe_user(user), path).await
+        StorageBackend::metadata(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
     }
 
     async fn list<P: AsRef<Path> + Send + fmt::Debug>(
@@ -301,7 +297,7 @@ impl StorageBackend<FerrumUser> for PerUserFs {
         Self::Metadata: libunftp::storage::Metadata,
     {
         let fs = self.backend_for(user)?;
-        StorageBackend::list(fs.as_ref(), &unftp_sbe_user(user), path).await
+        StorageBackend::list(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
     }
 
     async fn get<P: AsRef<Path> + Send + fmt::Debug>(
@@ -311,7 +307,7 @@ impl StorageBackend<FerrumUser> for PerUserFs {
         start_pos: u64,
     ) -> StorageResult<Box<dyn AsyncRead + Send + Sync + Unpin>> {
         let fs = self.backend_for(user)?;
-        StorageBackend::get(fs.as_ref(), &unftp_sbe_user(user), path, start_pos).await
+        StorageBackend::get(fs.as_ref(), &libunftp::auth::DefaultUser, path, start_pos).await
     }
 
     async fn put<
@@ -326,7 +322,14 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<u64> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::put(fs.as_ref(), &unftp_sbe_user(user), input, path, start_pos).await
+        StorageBackend::put(
+            fs.as_ref(),
+            &libunftp::auth::DefaultUser,
+            input,
+            path,
+            start_pos,
+        )
+        .await
     }
 
     async fn del<P: AsRef<Path> + Send + fmt::Debug>(
@@ -336,7 +339,7 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<()> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::del(fs.as_ref(), &unftp_sbe_user(user), path).await
+        StorageBackend::del(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
     }
 
     async fn mkd<P: AsRef<Path> + Send + fmt::Debug>(
@@ -346,7 +349,7 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<()> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::mkd(fs.as_ref(), &unftp_sbe_user(user), path).await
+        StorageBackend::mkd(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
     }
 
     async fn rename<P: AsRef<Path> + Send + fmt::Debug>(
@@ -357,7 +360,7 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<()> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::rename(fs.as_ref(), &unftp_sbe_user(user), from, to).await
+        StorageBackend::rename(fs.as_ref(), &libunftp::auth::DefaultUser, from, to).await
     }
 
     async fn rmd<P: AsRef<Path> + Send + fmt::Debug>(
@@ -367,7 +370,7 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<()> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::rmd(fs.as_ref(), &unftp_sbe_user(user), path).await
+        StorageBackend::rmd(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
     }
 
     async fn cwd<P: AsRef<Path> + Send + fmt::Debug>(
@@ -376,13 +379,8 @@ impl StorageBackend<FerrumUser> for PerUserFs {
         path: P,
     ) -> StorageResult<()> {
         let fs = self.backend_for(user)?;
-        StorageBackend::cwd(fs.as_ref(), &unftp_sbe_user(user), path).await
+        StorageBackend::cwd(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
     }
-}
-
-fn unftp_sbe_user(user: &FerrumUser) -> libunftp::auth::DefaultUser {
-    let _ = (&user.root_dir, &user.username, SystemTime::UNIX_EPOCH);
-    libunftp::auth::DefaultUser
 }
 
 /// Generate an Argon2id PHC hash string for `ferrumfs-server.toml`.

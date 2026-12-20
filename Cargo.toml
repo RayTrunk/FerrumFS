@@ -10,7 +10,7 @@ default = []
 smb = []
 
 [dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time"] }
 async-trait = "0.1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -21,7 +21,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
-rand = "0.8"
 
 # Parsing & encoding (FileZilla XML, WinSCP INI, S3/WebDAV XML)
 base64 = "0.22"

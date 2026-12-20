@@ -1,4 +1,5 @@
 pub mod ftp;
+mod io;
 pub mod local;
 pub mod registry;
 pub mod s3;
