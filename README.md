@@ -5,14 +5,23 @@
 <h1 align="center">FerrumFS</h1>
 
 <p align="center">
-  <strong>Schneller, plattformübergreifender Dual-Pane File Manager in Pure Rust</strong><br />
-  Portable Alternative zu WinSCP &amp; FileZilla — ohne Electron, ohne WebView, ohne OpenSSL.
+  <strong>Fast, cross-platform, native dual-pane file manager in Pure Rust</strong><br />
+  A clean, portable alternative to WinSCP &amp; FileZilla — no Electron, no WebView, no OpenSSL.
 </p>
 
 <p align="center">
+  <a href="https://github.com/RayTrunk/FerrumFS/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.0.0-3B6E9C.svg" /></a>
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg" />
   <img alt="Rust 2024" src="https://img.shields.io/badge/rust-2024-orange.svg" />
-  <img alt="Version" src="https://img.shields.io/badge/version-1.0.0-3B6E9C.svg" />
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" />
+</p>
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="assets/screenshots/ferrumfs-main.png" alt="FerrumFS Dual-Pane File Manager (Light Mode)" width="100%" />
 </p>
 
 ---
@@ -20,51 +29,70 @@
 ## Features
 
 - **Unified Dual-Pane VFS (Pure Rust + `rustls`):**
-  - Lokal (Windows-Laufwerke & Unix-Mounts)
-  - SFTP & SCP (`russh`, `russh-sftp`, TOFU `known_hosts`-Prüfung, `~/.ssh/config`-Parser)
-  - FTP & FTPS (Explicit & Implicit TLS via `suppaftp`)
-  - S3-kompatibel (AWS S3, Hetzner Object Storage, Cloudflare R2, MinIO — AWS SigV4)
-  - WebDAV / WebDAVS (`PROPFIND`, `MKCOL`, `GET`, `PUT`, `MOVE`, `DELETE`)
-  - SMB (optional per `--features smb`)
-- **Verschlüsselter Vault (`.ffsvault`):**
-  - **Argon2id** (`m=64 MiB`, `t=3`, `p=4`) + **XChaCha20-Poly1305** (192-Bit-Nonce, 59-Byte-Header als AAD)
-  - Alle Secrets in `zeroize::Zeroizing<String>` mit redaktiertem `Debug`
-  - Auto-Lockout-Watchdog (5 / 15 / 30 Min. + sofortiges Sperren) inkl. automatischer Trennung aller offenen Remote-Verbindungen
-- **Migrations-Assistent:**
-  - **FileZilla** (`sitemanager.xml`, Base64-Passwort-Dekodierung, Warnung bei Master-Passwort)
-  - **WinSCP** (`WinSCP.ini`, WinSCP-Obscure-Decoder, URL-dekodierte Ordner)
-  - Vorschau & Deduplizierung vor dem Speichern in den Vault
-- **Transfer-Queue & Konflikthandling:**
-  - Einklappbarer Transfer-Drawer (Fortschritt, Rate, ETA, Pause/Resume, Retry, Cancel)
-  - Konflikt-Dialog: *Überschreiben / Überspringen / Umbenennen / Neuere behalten / Auf alle anwenden*
+  - **Local** (Windows drives & Unix mounts)
+  - **SFTP & SCP** (`russh`, `russh-sftp`, TOFU `known_hosts` verification, `~/.ssh/config` parser)
+  - **FTP & FTPS** (Explicit & Implicit TLS via `suppaftp`)
+  - **S3-compatible** (AWS S3, Hetzner Object Storage, Cloudflare R2, MinIO — AWS SigV4)
+  - **WebDAV / WebDAVS** (`PROPFIND`, `MKCOL`, `GET`, `PUT`, `MOVE`, `DELETE`)
+  - **SMB** (optional behind `--features smb`)
+- **Encrypted Vault (`.ffsvault`):**
+  - **Argon2id** (`m=64 MiB`, `t=3`, `p=4`) + **XChaCha20-Poly1305** (192-bit random nonce per save, full 59-byte header authenticated as AAD)
+  - All secrets kept in `zeroize::Zeroizing<String>` with redacted `Debug` output
+  - Configurable auto-lock watchdog (5 / 15 / 30 min + instant manual lock) that zeroizes RAM secrets and disconnects all open remote sessions
+- **Migration Assistant (Bookmark Importers):**
+  - **FileZilla** (`sitemanager.xml`, Base64 password decoding, warning on master-password encryption)
+  - **WinSCP** (`WinSCP.ini`, WinSCP obscure password decoder, URL-decoded folder hierarchies)
+  - Preview & deduplication pipeline before committing to the vault
+- **Transfer Queue & Conflict Handling:**
+  - Collapsible bottom **Transfer Drawer** (progress, throughput, ETA, Pause/Resume, Retry, Cancel)
+  - Interactive conflict dialog: *Overwrite / Skip / Rename / Keep Newer / Apply to all*
 - **Apple-HIG UI (Iced):**
-  - Light & Dark Mode (Auto/Light/Dark) mit **Ferrum-Blau**
-  - Statisch eingebettete monochrome SVG-Icons (kein Online-Download zur Laufzeit)
-  - Umschaltbares Keymap-Profil: **Commander** (`Tab`, `F5`–`F8`, `Del`) vs. **Desktop/HIG** (`Cmd/Ctrl+C/V/K`)
-  - Eingebetteter **GitHub-Auto-Updater** (SemVer + SHA-256-Prüfung + atomarer Self-Replace mit Rollback)
+  - Light & Dark Mode (Auto / Light / Dark) with restrained **Ferrum-Blue** accent
+  - Statically embedded monochrome SVG icons (zero runtime downloads)
+  - Runtime-switchable keymap profiles: **Commander** (`Tab`, `F5`–`F8`, `Del`) vs. **Desktop/HIG** (`Cmd/Ctrl+C/V/K`)
+  - Built-in **Settings** & **Info** dialogs with **GitHub Auto-Updater** (SemVer check, SHA-256 verification, atomic self-replace with rollback)
 - **FerrumTerm (`ferrumterm.exe`):**
-  - GPU-beschleunigtes Begleit-Terminal (basiert auf FAROTERM/Alacritty) direkt neben `ferrumfs.exe` gebündelt
+  - GPU-accelerated companion terminal (based on FAROTERM / Alacritty) bundled alongside `ferrumfs.exe` for instant local or remote SSH terminal launch
 - **FerrumFS FTP/FTPS Server (`ferrumfs-server.exe`):**
-  - Eigenständiger Pure-Rust-Daemon auf Basis von `libunftp` + `cap-std` Root-Jail
-  - Vollständig vorkonfigurierbar über `ferrumfs-server.toml` (Argon2id-Passwort-Hashes, `readonly`-Modus, Passiv-Ports, optionales FTPS)
+  - Standalone Pure-Rust daemon built on `libunftp` + `cap-std` per-user root jail
+  - Pre-configurable via `ferrumfs-server.toml` (Argon2id password hashes, read-only users, passive port range, optional FTPS TLS)
 
-## Schnellstart FTP/FTPS-Server
+## Release Bundle
+
+Download the latest release from [**GitHub Releases**](https://github.com/RayTrunk/FerrumFS/releases/latest):
+
+| File | Description |
+| --- | --- |
+| `ferrumfs.exe` | Dual-Pane File Manager client (with embedded updater & icon) |
+| `ferrumterm.exe` | GPU-accelerated companion terminal (picked up automatically in the same folder) |
+| `ferrumfs-server.exe` | Standalone Pure-Rust FTP/FTPS server daemon |
+| `ferrumfs-server.example.toml` | Documented server configuration template |
+| `SHA256SUMS.txt` | SHA-256 checksums for manual & automatic verification |
+
+## FTP/FTPS Server Quick Start
 
 ```powershell
 .\ferrumfs-server.exe --init-config
 .\ferrumfs-server.exe --hash-password
-# Hash in ferrumfs-server.toml eintragen, dann:
+# Paste the generated Argon2id hash into ferrumfs-server.toml, then:
 .\ferrumfs-server.exe --config ferrumfs-server.toml --check-config
 .\ferrumfs-server.exe --config ferrumfs-server.toml
 ```
 
-## Build aus dem Quellcode
+## Build from Source
 
 ```powershell
 cargo test
 cargo build --release
 ```
 
-## Lizenz
+## Security
 
-**FerrumFS V.1.0.0** © 2026 **R.Trunk** — veröffentlicht unter der [MIT-Lizenz](LICENSE).
+- **Vault:** Argon2id + XChaCha20-Poly1305, atomic temp-file writes (`0600` on Unix), RAM zeroization on lock.
+- **SFTP:** TOFU `known_hosts` verification (`~/.ssh/ferrumfs_known_hosts`) with strict mismatch rejection.
+- **Server:** Argon2id password hashes only (plaintext rejected), constant-time dummy hash verification on unknown users, `cap-std` root-jail per user.
+- **Updates:** Optional manual check against GitHub Releases with SHA-256 checksum verification before replacing the binary.
+
+## License
+
+**FerrumFS V.1.0.0** © 2026 **R.Trunk** — released under the [MIT License](LICENSE).
