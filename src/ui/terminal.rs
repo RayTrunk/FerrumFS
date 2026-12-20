@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 /// Default local path where the GPU-accelerated FAROTERM binary resides.
 #[cfg(windows)]
-const DEFAULT_FAROTERM_PATH: &str = r"E:\gemmini\FAROTERM\faroterm.exe";
+const DEFAULT_FAROTERM_PATH: &str = r"E:\gemmini\FAROTERM\target\release\faroterm.exe";
 
 /// Target location for the "Open FerrumTerm Here" action.
 #[derive(Debug, Clone, PartialEq, Eq)]
