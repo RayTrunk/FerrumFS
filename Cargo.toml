@@ -49,6 +49,3 @@ webpki-roots = "1"
 # Native GUI (Phase 2: Iced Elm Architecture + SVG Icons + Native File Dialogs)
 iced = { version = "0.13", features = ["svg", "tokio"] }
 rfd = "0.15"
-
-# Embedded FerrumTerm (PTY/ConPTY terminal grid engine from FAROTERM)
-alacritty_terminal = { path = "E:/gemmini/FAROTERM/alacritty_terminal" }

@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Default local path where FAROTERM is installed on this Windows machine.
+/// Default local path where the GPU-accelerated FAROTERM binary resides.
 #[cfg(windows)]
 const DEFAULT_FAROTERM_PATH: &str = r"E:\gemmini\FAROTERM\faroterm.exe";
 
-/// Target location for the "Open Terminal Here" action.
+/// Target location for the "Open FerrumTerm Here" action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalTarget {
     Local {
@@ -19,31 +19,35 @@ pub enum TerminalTarget {
     },
 }
 
-/// Locate the FAROTERM executable in priority order:
-/// 1. `FAROTERM_PATH` environment variable
-/// 2. Sibling `faroterm[.exe]` next to the running `ferrumfs` executable (portable bundle)
+/// Locate the GPU-accelerated FerrumTerm/FAROTERM executable in priority order:
+/// 1. `FERRUMTERM_PATH` or `FAROTERM_PATH` environment variable
+/// 2. Sibling `ferrumterm[.exe]` or `faroterm[.exe]` next to `ferrumfs` (portable bundle)
 /// 3. Known Windows path `E:\gemmini\FAROTERM\faroterm.exe`
-/// 4. `faroterm` on `PATH`
-pub fn find_faroterm_binary() -> Option<PathBuf> {
-    if let Some(env_path) = std::env::var_os("FAROTERM_PATH") {
-        let p = PathBuf::from(env_path);
-        if p.is_file() {
-            return Some(p);
+/// 4. `ferrumterm` / `faroterm` on `PATH`
+pub fn find_ferrumterm_binary() -> Option<PathBuf> {
+    for var in ["FERRUMTERM_PATH", "FAROTERM_PATH"] {
+        if let Some(env_path) = std::env::var_os(var) {
+            let p = PathBuf::from(env_path);
+            if p.is_file() {
+                return Some(p);
+            }
         }
     }
 
-    let bin_name = if cfg!(windows) {
-        "faroterm.exe"
+    let names: &[&str] = if cfg!(windows) {
+        &["ferrumterm.exe", "faroterm.exe"]
     } else {
-        "faroterm"
+        &["ferrumterm", "faroterm"]
     };
 
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join(bin_name);
-        if sibling.is_file() {
-            return Some(sibling);
+        for name in names {
+            let sibling = dir.join(name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
         }
     }
 
@@ -57,9 +61,11 @@ pub fn find_faroterm_binary() -> Option<PathBuf> {
 
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(bin_name);
-            if candidate.is_file() {
-                return Some(candidate);
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -69,14 +75,14 @@ pub fn find_faroterm_binary() -> Option<PathBuf> {
 
 /// Human-readable label for the active terminal backend.
 pub fn terminal_backend_name() -> &'static str {
-    if find_faroterm_binary().is_some() {
-        "FAROTERM"
+    if find_ferrumterm_binary().is_some() {
+        "FerrumTerm"
     } else if cfg!(windows) {
         "PowerShell"
     } else if cfg!(target_os = "macos") {
         "Terminal.app"
     } else {
-        "System-Terminal"
+        "Terminal"
     }
 }
 
@@ -115,12 +121,17 @@ pub fn build_ssh_command(host: &str, port: u16, username: &str, remote_path: &st
     format!("ssh{port_arg} -t {user_host} \"cd '{escaped_path}' && exec $SHELL -l\"")
 }
 
-/// Build CLI arguments for `faroterm` given a `TerminalTarget`.
-pub fn build_faroterm_args(target: &TerminalTarget) -> Vec<String> {
+/// Build CLI arguments for launching GPU-accelerated FAROTERM branded as **FerrumTerm**.
+/// - `-qq` suppresses config warning banners and console noise.
+/// - `-o window.dynamic_title=false` keeps our clean `FerrumTerm — <path>` title intact.
+pub fn build_ferrumterm_args(target: &TerminalTarget) -> Vec<String> {
     match target {
         TerminalTarget::Local { path } => vec![
+            "-qq".to_string(),
+            "-o".to_string(),
+            "window.dynamic_title=false".to_string(),
             "--title".to_string(),
-            format!("FerrumFS — {path}"),
+            format!("FerrumTerm — {path}"),
             "--working-directory".to_string(),
             path.clone(),
         ],
@@ -136,8 +147,11 @@ pub fn build_faroterm_args(target: &TerminalTarget) -> Vec<String> {
                 format!("{username}@{host}")
             };
             let mut args = vec![
+                "-qq".to_string(),
+                "-o".to_string(),
+                "window.dynamic_title=false".to_string(),
                 "--title".to_string(),
-                format!("FerrumFS SSH — {label}"),
+                format!("FerrumTerm SSH — {label}"),
                 "--hold".to_string(),
                 "-e".to_string(),
             ];
@@ -147,11 +161,11 @@ pub fn build_faroterm_args(target: &TerminalTarget) -> Vec<String> {
     }
 }
 
-/// Launch FAROTERM (if available) or fall back to the native OS terminal at the given target.
+/// Launch GPU-accelerated FerrumTerm/FAROTERM (or fall back to the native OS terminal).
 pub fn open_terminal(target: &TerminalTarget) -> Result<String, String> {
-    if let Some(faroterm) = find_faroterm_binary() {
-        let args = build_faroterm_args(target);
-        let mut cmd = Command::new(&faroterm);
+    if let Some(bin) = find_ferrumterm_binary() {
+        let args = build_ferrumterm_args(target);
+        let mut cmd = Command::new(&bin);
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -163,9 +177,8 @@ pub fn open_terminal(target: &TerminalTarget) -> Result<String, String> {
             cmd.creation_flags(DETACHED_PROCESS);
         }
         cmd.spawn()
-            .map(|_| format!("FAROTERM geöffnet ({})", faroterm.display()))
-            .map_err(|e| format!("FAROTERM konnte nicht gestartet werden: {e}"))?;
-        return Ok("FAROTERM geöffnet".into());
+            .map_err(|e| format!("FerrumTerm konnte nicht gestartet werden: {e}"))?;
+        return Ok("FerrumTerm geöffnet (GPU)".into());
     }
 
     match target {
@@ -278,21 +291,24 @@ mod tests {
     }
 
     #[test]
-    fn test_build_faroterm_args_local_and_ssh() {
-        let local = build_faroterm_args(&TerminalTarget::Local {
+    fn test_build_ferrumterm_args_local_and_ssh() {
+        let local = build_ferrumterm_args(&TerminalTarget::Local {
             path: r"E:\gemini\FerrumFS".into(),
         });
         assert_eq!(
             local,
             vec![
+                "-qq",
+                "-o",
+                "window.dynamic_title=false",
                 "--title",
-                r"FerrumFS — E:\gemini\FerrumFS",
+                r"FerrumTerm — E:\gemini\FerrumFS",
                 "--working-directory",
                 r"E:\gemini\FerrumFS",
             ]
         );
 
-        let ssh = build_faroterm_args(&TerminalTarget::RemoteSsh {
+        let ssh = build_ferrumterm_args(&TerminalTarget::RemoteSsh {
             host: "prod.example.com".into(),
             port: 2222,
             username: "deploy".into(),
@@ -301,8 +317,11 @@ mod tests {
         assert_eq!(
             ssh,
             vec![
+                "-qq",
+                "-o",
+                "window.dynamic_title=false",
                 "--title",
-                "FerrumFS SSH — deploy@prod.example.com",
+                "FerrumTerm SSH — deploy@prod.example.com",
                 "--hold",
                 "-e",
                 "ssh",
@@ -317,13 +336,13 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn test_finds_local_faroterm_binary_if_present() {
+    fn test_finds_local_ferrumterm_binary_if_present() {
         if Path::new(DEFAULT_FAROTERM_PATH).is_file() {
             assert_eq!(
-                find_faroterm_binary().as_deref(),
+                find_ferrumterm_binary().as_deref(),
                 Some(Path::new(DEFAULT_FAROTERM_PATH))
             );
-            assert_eq!(terminal_backend_name(), "FAROTERM");
+            assert_eq!(terminal_backend_name(), "FerrumTerm");
         }
     }
 }
