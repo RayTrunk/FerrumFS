@@ -10,6 +10,7 @@ fn load_window_icon() -> Option<window::Icon> {
 }
 
 fn main() -> iced::Result {
+    ferrumfs::core::update::cleanup_old_binary();
     iced::application(FerrumApp::title, FerrumApp::update, FerrumApp::view)
         .subscription(FerrumApp::subscription)
         .theme(FerrumApp::theme)

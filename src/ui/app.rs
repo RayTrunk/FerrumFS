@@ -25,6 +25,7 @@ use crate::core::transfer::{
     BatchId, ConflictDecision, ConflictPrompt, TransferEndpoint, TransferId, TransferQueue,
     TransferQueueConfig, TransferSnapshot,
 };
+use crate::core::update::{self, UpdateCheck, UpdateInfo};
 use crate::core::vault::{
     AuthMethod, Bookmark, KdfParams, LockReason, SecretString, VaultEvent, VaultSession,
     spawn_lock_watchdog,
@@ -229,6 +230,12 @@ pub enum Message {
     ToggleBookmarks,
     BookmarksLoaded(Vec<Bookmark>),
     ConnectBookmark(uuid::Uuid),
+    // Updater
+    UpdateRepoChanged(String),
+    CheckForUpdates,
+    UpdateCheckFinished(Result<UpdateCheck, String>),
+    InstallUpdate,
+    UpdateInstallFinished(Result<String, String>),
     // Periodic transfer & conflict polling
     PollTick,
     PollSnapshot {
@@ -237,6 +244,19 @@ pub enum Message {
         conflict: Option<Arc<std::sync::Mutex<Option<ConflictPrompt>>>>,
     },
     DismissStatus,
+}
+
+/// UI state for the GitHub release updater.
+#[derive(Debug, Clone, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Downloading,
+    Installed(String),
+    Error(String),
 }
 
 /// Top-level Iced application state.
@@ -261,6 +281,8 @@ pub struct FerrumApp {
     modal: ActiveModal,
     vault_unlocked: bool,
     status_toast: Option<String>,
+    update_repo: String,
+    update_status: UpdateStatus,
     _watchdog: tokio::task::JoinHandle<()>,
 }
 
@@ -340,6 +362,8 @@ impl FerrumApp {
             modal: ActiveModal::None,
             vault_unlocked: false,
             status_toast: None,
+            update_repo: update::default_update_repo(),
+            update_status: UpdateStatus::Idle,
             _watchdog: watchdog,
         };
 
@@ -797,6 +821,72 @@ impl FerrumApp {
                     return Task::none();
                 };
                 self.connect_bookmark(bm)
+            }
+            Message::UpdateRepoChanged(v) => {
+                self.update_repo = v;
+                Task::none()
+            }
+            Message::CheckForUpdates => {
+                let repo = self.update_repo.clone();
+                self.update_status = UpdateStatus::Checking;
+                Task::perform(
+                    async move {
+                        update::check_for_update(&repo, env!("CARGO_PKG_VERSION"))
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::UpdateCheckFinished,
+                )
+            }
+            Message::UpdateCheckFinished(res) => {
+                match res {
+                    Ok(UpdateCheck::UpToDate { .. }) => {
+                        self.update_status = UpdateStatus::UpToDate;
+                        self.status_toast = Some(format!(
+                            "FerrumFS V.{} ist aktuell",
+                            env!("CARGO_PKG_VERSION")
+                        ));
+                    }
+                    Ok(UpdateCheck::Available(info)) => {
+                        self.status_toast = Some(format!("Update verfügbar: V.{}", info.version));
+                        self.update_status = UpdateStatus::Available(info);
+                    }
+                    Err(e) => {
+                        self.update_status = UpdateStatus::Error(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::InstallUpdate => {
+                let UpdateStatus::Available(info) = self.update_status.clone() else {
+                    return Task::none();
+                };
+                self.update_status = UpdateStatus::Downloading;
+                Task::perform(
+                    async move {
+                        let path = update::download_and_install(&info)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok(format!(
+                            "V.{} installiert ({}) — bitte FerrumFS neu starten.",
+                            info.version,
+                            path.display()
+                        ))
+                    },
+                    Message::UpdateInstallFinished,
+                )
+            }
+            Message::UpdateInstallFinished(res) => {
+                match res {
+                    Ok(msg) => {
+                        self.status_toast = Some(msg.clone());
+                        self.update_status = UpdateStatus::Installed(msg);
+                    }
+                    Err(e) => {
+                        self.update_status = UpdateStatus::Error(e);
+                    }
+                }
+                Task::none()
             }
             Message::PollTick => {
                 let q = self.transfers.clone();
@@ -1970,6 +2060,17 @@ impl FerrumApp {
                                 .color(p.text_muted),
                         ]
                         .spacing(3),
+                        column![
+                            text("GitHub Update-Repository (owner/repo):")
+                                .size(12)
+                                .color(p.text_secondary),
+                            text_input("RTrunk/FerrumFS", &self.update_repo)
+                                .on_input(Message::UpdateRepoChanged)
+                                .padding([5, 8])
+                                .font(Font::MONOSPACE)
+                                .style(theme::subtle_input(p)),
+                        ]
+                        .spacing(4),
                         row![
                             Space::with_width(Length::Fill),
                             button(text("Fertig").size(12))
@@ -2017,13 +2118,65 @@ impl FerrumApp {
                             .size(11)
                             .font(Font::MONOSPACE)
                             .color(p.text_muted),
+                        match &self.update_status {
+                            UpdateStatus::Idle => Element::from(
+                                text("Updates werden nur auf Klick über GitHub Releases geprüft.")
+                                    .size(11)
+                                    .color(p.text_muted),
+                            ),
+                            UpdateStatus::Checking => {
+                                text("Suche nach Updates…").size(11).color(p.accent).into()
+                            }
+                            UpdateStatus::UpToDate => {
+                                text(format!("Aktuell (V.{})", env!("CARGO_PKG_VERSION")))
+                                    .size(11)
+                                    .color(p.success)
+                                    .into()
+                            }
+                            UpdateStatus::Available(info) => {
+                                text(format!("Neue Version verfügbar: V.{}", info.version))
+                                    .size(12)
+                                    .color(p.accent)
+                                    .into()
+                            }
+                            UpdateStatus::Downloading => {
+                                text("Lade Update herunter & prüfe SHA-256…")
+                                    .size(11)
+                                    .color(p.accent)
+                                    .into()
+                            }
+                            UpdateStatus::Installed(msg) => {
+                                text(msg).size(11).color(p.success).into()
+                            }
+                            UpdateStatus::Error(err) => {
+                                text(format!("Update-Fehler: {err}"))
+                                    .size(11)
+                                    .color(p.danger)
+                                    .into()
+                            }
+                        },
                         row![
+                            button(text("Nach Updates suchen").size(12))
+                                .padding([6, 12])
+                                .style(theme::ghost_button(p, false))
+                                .on_press(Message::CheckForUpdates),
+                            if matches!(self.update_status, UpdateStatus::Available(_)) {
+                                Element::from(
+                                    button(text("Installieren").size(12))
+                                        .padding([6, 12])
+                                        .style(theme::primary_button(p))
+                                        .on_press(Message::InstallUpdate),
+                                )
+                            } else {
+                                Space::with_width(0).into()
+                            },
                             Space::with_width(Length::Fill),
                             button(text("Schließen").size(12))
                                 .padding([6, 16])
                                 .style(theme::primary_button(p))
                                 .on_press(Message::CloseModal),
-                        ],
+                        ]
+                        .spacing(8),
                     ]
                     .spacing(12),
                 )
