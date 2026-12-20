@@ -2064,7 +2064,7 @@ impl FerrumApp {
                             text("GitHub Update-Repository (owner/repo):")
                                 .size(12)
                                 .color(p.text_secondary),
-                            text_input("RTrunk/FerrumFS", &self.update_repo)
+                            text_input("RayTrunk/FerrumFS", &self.update_repo)
                                 .on_input(Message::UpdateRepoChanged)
                                 .padding([5, 8])
                                 .font(Font::MONOSPACE)

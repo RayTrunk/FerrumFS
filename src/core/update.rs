@@ -7,7 +7,7 @@ use thiserror::Error;
 
 /// Default GitHub repository (`owner/repo`) queried for releases.
 /// Override at runtime via the `FERRUMFS_UPDATE_REPO` env var or the Settings UI.
-pub const DEFAULT_GITHUB_REPO: &str = "RTrunk/FerrumFS";
+pub const DEFAULT_GITHUB_REPO: &str = "RayTrunk/FerrumFS";
 
 /// Errors returned during update discovery, checksum verification, or binary replacement.
 #[derive(Debug, Error)]
