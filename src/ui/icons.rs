@@ -29,3 +29,5 @@ icon_fn!(folder_plus, "../../assets/icons/folder-plus.svg");
 icon_fn!(chevron_up, "../../assets/icons/chevron-up.svg");
 icon_fn!(chevron_down, "../../assets/icons/chevron-down.svg");
 icon_fn!(close, "../../assets/icons/x.svg");
+icon_fn!(settings, "../../assets/icons/settings.svg");
+icon_fn!(info, "../../assets/icons/info.svg");

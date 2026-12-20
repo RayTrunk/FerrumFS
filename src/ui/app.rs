@@ -63,6 +63,8 @@ pub enum ActiveModal {
         plan: ImportPlan,
         error: Option<String>,
     },
+    Settings,
+    About,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +141,9 @@ pub enum Message {
     CopySelection,
     MoveSelection,
     OpenQuickConnect,
+    OpenSettings,
+    OpenAbout,
+    SetThemeMode(ThemeMode),
     CloseModal,
     // New folder modal
     NewFolderNameChanged(String),
@@ -234,6 +239,9 @@ impl Message {
             Message::CopySelection => Message::CopySelection,
             Message::MoveSelection => Message::MoveSelection,
             Message::OpenQuickConnect => Message::OpenQuickConnect,
+            Message::OpenSettings => Message::OpenSettings,
+            Message::OpenAbout => Message::OpenAbout,
+            Message::SetThemeMode(m) => Message::SetThemeMode(*m),
             Message::CloseModal => Message::CloseModal,
             Message::NewFolderNameChanged(v) => Message::NewFolderNameChanged(v.clone()),
             Message::NewFolderConfirm => Message::NewFolderConfirm,
@@ -499,6 +507,18 @@ impl FerrumApp {
                     bucket_or_path: String::new(),
                     error: None,
                 };
+                Task::none()
+            }
+            Message::OpenSettings => {
+                self.modal = ActiveModal::Settings;
+                Task::none()
+            }
+            Message::OpenAbout => {
+                self.modal = ActiveModal::About;
+                Task::none()
+            }
+            Message::SetThemeMode(mode) => {
+                self.theme_mode = mode;
                 Task::none()
             }
             Message::NewFolderNameChanged(name) => {
@@ -1448,6 +1468,20 @@ impl FerrumApp {
                     .padding([5, 8])
                     .style(theme::ghost_button(p, false))
                     .on_press(Message::ToggleTheme),
+                button(icons::settings(14.0, p.text_secondary))
+                    .padding([5, 8])
+                    .style(theme::ghost_button(
+                        p,
+                        matches!(self.modal, ActiveModal::Settings),
+                    ))
+                    .on_press(Message::OpenSettings),
+                button(icons::info(14.0, p.text_secondary))
+                    .padding([5, 8])
+                    .style(theme::ghost_button(
+                        p,
+                        matches!(self.modal, ActiveModal::About),
+                    ))
+                    .on_press(Message::OpenAbout),
                 button(
                     row![
                         vault_icon,
@@ -1882,6 +1916,130 @@ impl FerrumApp {
                 )
                 .padding(20)
                 .width(Length::Fixed(640.0))
+                .style(move |_| theme::modal_card(p));
+                stack![base, backdrop(card)].into()
+            }
+            ActiveModal::Settings => {
+                let term_path = super::terminal::find_ferrumterm_binary()
+                    .map(|pb| pb.display().to_string())
+                    .unwrap_or_else(|| "System-Fallback (nicht gefunden)".into());
+                let card = container(
+                    column![
+                        row![
+                            icons::settings(16.0, p.accent),
+                            text("Einstellungen").size(16).color(p.text_primary),
+                            Space::with_width(Length::Fill),
+                            button(icons::close(14.0, p.text_secondary))
+                                .padding([2, 4])
+                                .style(theme::ghost_button(p, false))
+                                .on_press(Message::CloseModal),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        row![
+                            text("Erscheinungsbild:")
+                                .size(12)
+                                .color(p.text_secondary)
+                                .width(Length::Fixed(130.0)),
+                            button(text("Auto").size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(p, self.theme_mode == ThemeMode::Auto))
+                                .on_press(Message::SetThemeMode(ThemeMode::Auto)),
+                            button(text("Light").size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(p, self.theme_mode == ThemeMode::Light))
+                                .on_press(Message::SetThemeMode(ThemeMode::Light)),
+                            button(text("Dark").size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(p, self.theme_mode == ThemeMode::Dark))
+                                .on_press(Message::SetThemeMode(ThemeMode::Dark)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        row![
+                            text("Keymap-Profil:")
+                                .size(12)
+                                .color(p.text_secondary)
+                                .width(Length::Fixed(130.0)),
+                            button(text(self.keymap.label()).size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(p, true))
+                                .on_press(Message::ToggleKeymap),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        column![
+                            text(format!(
+                                "Terminal-Backend: {}",
+                                super::terminal::terminal_backend_name()
+                            ))
+                            .size(12)
+                            .color(p.text_secondary),
+                            text(term_path)
+                                .size(11)
+                                .font(Font::MONOSPACE)
+                                .color(p.text_muted),
+                        ]
+                        .spacing(3),
+                        row![
+                            Space::with_width(Length::Fill),
+                            button(text("Fertig").size(12))
+                                .padding([6, 16])
+                                .style(theme::primary_button(p))
+                                .on_press(Message::CloseModal),
+                        ],
+                    ]
+                    .spacing(14),
+                )
+                .padding(20)
+                .width(Length::Fixed(460.0))
+                .style(move |_| theme::modal_card(p));
+                stack![base, backdrop(card)].into()
+            }
+            ActiveModal::About => {
+                let version_line = format!(
+                    "FerrumFS V.{} (c) R.Trunk MIT Lizenz",
+                    env!("CARGO_PKG_VERSION")
+                );
+                let card = container(
+                    column![
+                        row![
+                            icons::info(16.0, p.accent),
+                            text("Info").size(16).color(p.text_primary),
+                            Space::with_width(Length::Fill),
+                            button(icons::close(14.0, p.text_secondary))
+                                .padding([2, 4])
+                                .style(theme::ghost_button(p, false))
+                                .on_press(Message::CloseModal),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        text(version_line).size(14).color(p.text_primary),
+                        text(
+                            "Schneller, plattformübergreifender Dual-Pane File Manager in Pure Rust (Iced + Tokio + Argon2id/XChaCha20-Poly1305 Vault)."
+                        )
+                        .size(12)
+                        .color(p.text_secondary),
+                        text("Protokolle: Lokal · SFTP/SCP · FTP/FTPS · S3 · WebDAV/S · SMB (optional)")
+                            .size(11)
+                            .font(Font::MONOSPACE)
+                            .color(p.text_muted),
+                        text("Terminal: FerrumTerm (GPU-beschleunigtes FAROTERM-Bundle)")
+                            .size(11)
+                            .font(Font::MONOSPACE)
+                            .color(p.text_muted),
+                        row![
+                            Space::with_width(Length::Fill),
+                            button(text("Schließen").size(12))
+                                .padding([6, 16])
+                                .style(theme::primary_button(p))
+                                .on_press(Message::CloseModal),
+                        ],
+                    ]
+                    .spacing(12),
+                )
+                .padding(20)
+                .width(Length::Fixed(460.0))
                 .style(move |_| theme::modal_card(p));
                 stack![base, backdrop(card)].into()
             }
