@@ -2,6 +2,7 @@
 
 **Date:** 2026-12-20  
 **Project Root:** `E:\gemini\FerrumFS`  
+**License:** MIT (Open Source — `LICENSE` file + `license = "MIT"` in `Cargo.toml`)  
 **Scope:** Phase 1 — Core Layer (`core/vfs`, `core/vault`, `core/import`, `core/transfer`)  
 **Follow-up:** Phase 2 — Iced Dual-Pane GUI (`src/ui/`, Apple HIG Light/Dark, Keymaps, Iconify SVGs, Transfer-Drawer, Conflict-Dialog, OS Terminal Launcher)
 
@@ -16,6 +17,7 @@ We build **Core-First** in a single Cargo crate (`ferrumfs`) with `src/lib.rs` e
 ```text
 E:\gemini\FerrumFS\
 ├── Cargo.toml
+├── LICENSE                     # MIT Open Source License
 ├── docs/
 │   └── superpowers/
 │       └── specs/
