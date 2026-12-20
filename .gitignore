@@ -1,0 +1,4 @@
+/target
+*.ffsvault
+.DS_Store
+Thumbs.db
