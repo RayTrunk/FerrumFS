@@ -7,7 +7,7 @@ use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, stack, text, text_input,
 };
 use iced::{Alignment, Element, Font, Length, Subscription, Task, Theme, keyboard, time};
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex as TokioMutex, broadcast, mpsc, oneshot};
 
 use super::drawer::{self, ConflictDialogMessage, ConflictDialogState, DrawerMessage};
 use super::icons;
@@ -20,11 +20,13 @@ use crate::core::import::{
     parse_filezilla_xml, parse_winscp_ini, plan_import,
 };
 use crate::core::transfer::{
-    BatchId, ConflictDecision, TransferEndpoint, TransferId, TransferQueue, TransferQueueConfig,
-    TransferSnapshot,
+    BatchId, ConflictDecision, ConflictPrompt, TransferEndpoint, TransferId, TransferQueue,
+    TransferQueueConfig, TransferSnapshot,
 };
-use crate::core::vault::SecretString;
-use crate::core::vault::{KdfParams, LockReason, VaultSession, spawn_lock_watchdog};
+use crate::core::vault::{
+    AuthMethod, Bookmark, KdfParams, LockReason, SecretString, VaultEvent, VaultSession,
+    spawn_lock_watchdog,
+};
 use crate::core::vfs::{
     ConnectionRegistry, Entry, FileSystem, FtpConfig, FtpFs, FtpTlsMode, HostKeyPolicy, LocalFs,
     Protocol, S3Config, S3Fs, SftpConfig, SftpFs, SshAuth, VfsPath, WebDavAuth, WebDavConfig,
@@ -127,7 +129,6 @@ pub struct QuickConnectResult {
 }
 
 /// Complete Elm-architecture messages for `FerrumApp`.
-#[derive(Clone)]
 pub enum Message {
     Pane(PaneMessage),
     Drawer(DrawerMessage),
@@ -170,10 +171,17 @@ pub enum Message {
     // Async filesystem results
     DirLoaded(PaneId, VfsPath, Result<(Vec<Entry>, Vec<VfsPath>), String>),
     FsOpFinished(PaneId, Result<String, String>),
+    // Bookmarks sidebar
+    ToggleBookmarks,
+    BookmarksLoaded(Vec<Bookmark>),
+    ConnectBookmark(uuid::Uuid),
     // Periodic transfer & conflict polling
     PollTick,
-    TransfersUpdated(Vec<TransferSnapshot>),
-    ConflictReceived(TransferId, ConflictDialogState),
+    PollSnapshot {
+        jobs: Vec<TransferSnapshot>,
+        locked_event: Option<LockReason>,
+        conflict: Option<ConflictPrompt>,
+    },
     DismissStatus,
 }
 
@@ -181,6 +189,8 @@ pub enum Message {
 pub struct FerrumApp {
     registry: Arc<ConnectionRegistry>,
     vault: Arc<VaultSession>,
+    vault_events: Arc<TokioMutex<broadcast::Receiver<VaultEvent>>>,
+    conflict_rx: Arc<TokioMutex<Option<mpsc::Receiver<ConflictPrompt>>>>,
     transfers: TransferQueue,
     left: PaneState,
     right: PaneState,
@@ -189,6 +199,8 @@ pub struct FerrumApp {
     system_dark: bool,
     keymap: KeymapProfile,
     drawer_expanded: bool,
+    show_bookmarks: bool,
+    bookmarks: Vec<Bookmark>,
     transfer_jobs: Vec<TransferSnapshot>,
     pending_conflicts: HashMap<TransferId, oneshot::Sender<ConflictDecision>>,
     active_conflict: Option<(TransferId, ConflictDialogState)>,
@@ -196,6 +208,66 @@ pub struct FerrumApp {
     vault_unlocked: bool,
     status_toast: Option<String>,
     _watchdog: tokio::task::JoinHandle<()>,
+}
+
+impl Clone for Message {
+    fn clone(&self) -> Self {
+        match self {
+            Message::PollSnapshot { .. } => Message::PollTick,
+            other => {
+                // Delegate for all cloneable variants via explicit helper
+                other.clone_safe()
+            }
+        }
+    }
+}
+
+impl Message {
+    fn clone_safe(&self) -> Self {
+        match self {
+            Message::Pane(v) => Message::Pane(v.clone()),
+            Message::Drawer(v) => Message::Drawer(v.clone()),
+            Message::Conflict(v) => Message::Conflict(v.clone()),
+            Message::KeyPressed(k, m) => Message::KeyPressed(k.clone(), *m),
+            Message::ToggleTheme => Message::ToggleTheme,
+            Message::ToggleKeymap => Message::ToggleKeymap,
+            Message::CopySelection => Message::CopySelection,
+            Message::MoveSelection => Message::MoveSelection,
+            Message::OpenQuickConnect => Message::OpenQuickConnect,
+            Message::CloseModal => Message::CloseModal,
+            Message::NewFolderNameChanged(v) => Message::NewFolderNameChanged(v.clone()),
+            Message::NewFolderConfirm => Message::NewFolderConfirm,
+            Message::QuickProtocolChanged(v) => Message::QuickProtocolChanged(*v),
+            Message::QuickHostChanged(v) => Message::QuickHostChanged(v.clone()),
+            Message::QuickPortChanged(v) => Message::QuickPortChanged(v.clone()),
+            Message::QuickUserChanged(v) => Message::QuickUserChanged(v.clone()),
+            Message::QuickPassChanged(v) => Message::QuickPassChanged(v.clone()),
+            Message::QuickPathChanged(v) => Message::QuickPathChanged(v.clone()),
+            Message::QuickConnectSubmit => Message::QuickConnectSubmit,
+            Message::QuickConnectFinished(v) => Message::QuickConnectFinished(v.clone()),
+            Message::OpenVaultModal => Message::OpenVaultModal,
+            Message::LockVaultNow => Message::LockVaultNow,
+            Message::VaultPathChanged(v) => Message::VaultPathChanged(v.clone()),
+            Message::VaultPassChanged(v) => Message::VaultPassChanged(v.clone()),
+            Message::VaultToggleCreate(v) => Message::VaultToggleCreate(*v),
+            Message::VaultAutoLockChanged(v) => Message::VaultAutoLockChanged(*v),
+            Message::VaultSubmit => Message::VaultSubmit,
+            Message::VaultActionFinished(v) => Message::VaultActionFinished(v.clone()),
+            Message::VaultLockedEvent(v) => Message::VaultLockedEvent(*v),
+            Message::StartImportFileZilla => Message::StartImportFileZilla,
+            Message::StartImportWinScp => Message::StartImportWinScp,
+            Message::ImportActionCycle(v) => Message::ImportActionCycle(*v),
+            Message::ImportCommit => Message::ImportCommit,
+            Message::ImportCommitFinished(v) => Message::ImportCommitFinished(v.clone()),
+            Message::DirLoaded(a, b, c) => Message::DirLoaded(*a, b.clone(), c.clone()),
+            Message::FsOpFinished(a, b) => Message::FsOpFinished(*a, b.clone()),
+            Message::ToggleBookmarks => Message::ToggleBookmarks,
+            Message::BookmarksLoaded(v) => Message::BookmarksLoaded(v.clone()),
+            Message::ConnectBookmark(v) => Message::ConnectBookmark(*v),
+            Message::PollTick | Message::PollSnapshot { .. } => Message::PollTick,
+            Message::DismissStatus => Message::DismissStatus,
+        }
+    }
 }
 
 impl std::fmt::Debug for Message {
@@ -218,8 +290,10 @@ impl FerrumApp {
     pub fn new() -> (Self, Task<Message>) {
         let registry = Arc::new(ConnectionRegistry::new());
         let vault = Arc::new(VaultSession::new(registry.clone()));
+        let vault_events = Arc::new(TokioMutex::new(vault.subscribe()));
         let watchdog = spawn_lock_watchdog(vault.clone(), Duration::from_secs(15));
         let transfers = TransferQueue::new(TransferQueueConfig::default());
+        let conflict_rx = Arc::new(TokioMutex::new(None));
 
         let local_fs: Arc<dyn FileSystem> = Arc::new(LocalFs::new());
         let start_dir = std::env::current_dir()
@@ -254,6 +328,8 @@ impl FerrumApp {
         let app = Self {
             registry,
             vault,
+            vault_events,
+            conflict_rx,
             transfers,
             left,
             right,
@@ -262,6 +338,8 @@ impl FerrumApp {
             system_dark: false,
             keymap: KeymapProfile::Commander,
             drawer_expanded: false,
+            show_bookmarks: false,
+            bookmarks: Vec::new(),
             transfer_jobs: Vec::new(),
             pending_conflicts: HashMap::new(),
             active_conflict: None,
@@ -544,15 +622,7 @@ impl FerrumApp {
                     Message::VaultLockedEvent,
                 )
             }
-            Message::VaultLockedEvent(reason) => {
-                self.vault_unlocked = false;
-                let msg = match reason {
-                    LockReason::Manual => "Vault gesperrt und Verbindungen getrennt",
-                    LockReason::Inactivity => "Auto-Lock: Vault wegen Inaktivität gesperrt",
-                };
-                self.status_toast = Some(msg.into());
-                Task::none()
-            }
+            Message::VaultLockedEvent(reason) => self.handle_vault_locked(reason),
             Message::VaultPathChanged(v) => {
                 if let ActiveModal::Vault { path, .. } = &mut self.modal {
                     *path = v;
@@ -618,9 +688,10 @@ impl FerrumApp {
             Message::VaultActionFinished(res) => match res {
                 Ok(msg) => {
                     self.vault_unlocked = true;
+                    self.show_bookmarks = true;
                     self.modal = ActiveModal::None;
                     self.status_toast = Some(msg);
-                    Task::none()
+                    self.load_bookmarks_task()
                 }
                 Err(e) => {
                     if let ActiveModal::Vault { error, .. } = &mut self.modal {
@@ -668,7 +739,10 @@ impl FerrumApp {
             }
             Message::ImportCommitFinished(res) => {
                 match res {
-                    Ok(msg) => self.status_toast = Some(msg),
+                    Ok(msg) => {
+                        self.status_toast = Some(msg);
+                        return self.load_bookmarks_task();
+                    }
                     Err(e) => self.status_toast = Some(format!("Import fehlgeschlagen: {e}")),
                 }
                 Task::none()
@@ -699,27 +773,197 @@ impl FerrumApp {
                 let path = self.pane(id).current_path.clone();
                 self.load_dir_task(id, path)
             }
+            Message::ToggleBookmarks => {
+                self.show_bookmarks = !self.show_bookmarks;
+                if self.show_bookmarks && self.vault_unlocked {
+                    return self.load_bookmarks_task();
+                }
+                Task::none()
+            }
+            Message::BookmarksLoaded(list) => {
+                self.bookmarks = list;
+                Task::none()
+            }
+            Message::ConnectBookmark(id) => {
+                let Some(bm) = self.bookmarks.iter().find(|b| b.id == id).cloned() else {
+                    return Task::none();
+                };
+                self.connect_bookmark(bm)
+            }
             Message::PollTick => {
                 let q = self.transfers.clone();
-                let v = self.vault.clone();
+                let vev = self.vault_events.clone();
+                let crx = self.conflict_rx.clone();
+                let has_active_conflict = self.active_conflict.is_some();
                 Task::perform(
                     async move {
-                        let unlocked = v.is_unlocked().await;
                         let jobs = q.snapshot_all().await;
-                        (unlocked, jobs)
+
+                        let mut locked_event = None;
+                        if let Ok(mut rx) = vev.try_lock() {
+                            while let Ok(ev) = rx.try_recv() {
+                                if let VaultEvent::Locked(reason) = ev {
+                                    locked_event = Some(reason);
+                                }
+                            }
+                        }
+
+                        let mut conflict = None;
+                        if !has_active_conflict && let Ok(mut slot) = crx.try_lock() {
+                            if slot.is_none() {
+                                *slot = q.take_conflict_receiver().await;
+                            }
+                            if let Some(ref mut rx) = *slot
+                                && let Ok(prompt) = rx.try_recv()
+                            {
+                                conflict = Some(prompt);
+                            }
+                        }
+
+                        (jobs, locked_event, conflict)
                     },
-                    |(unlocked, jobs)| {
-                        let _ = unlocked;
-                        Message::TransfersUpdated(jobs)
+                    |(jobs, locked_event, conflict)| Message::PollSnapshot {
+                        jobs,
+                        locked_event,
+                        conflict,
                     },
                 )
             }
-            Message::TransfersUpdated(jobs) => {
+            Message::PollSnapshot {
+                jobs,
+                locked_event,
+                conflict,
+            } => {
                 self.transfer_jobs = jobs;
+                if let Some(prompt) = conflict {
+                    let id = prompt.transfer_id;
+                    let state = ConflictDialogState {
+                        source_name: prompt.source.name.clone(),
+                        source_size: prompt.source.size,
+                        dest_name: prompt.destination.name.clone(),
+                        dest_size: prompt.destination.size,
+                        rename_input: prompt.suggested_rename.clone(),
+                        apply_to_all: false,
+                    };
+                    self.pending_conflicts.insert(id, prompt.respond);
+                    self.active_conflict = Some((id, state));
+                }
+                if let Some(reason) = locked_event {
+                    return self.handle_vault_locked(reason);
+                }
                 Task::none()
             }
-            Message::ConflictReceived(id, state) => {
-                self.active_conflict = Some((id, state));
+        }
+    }
+
+    fn handle_vault_locked(&mut self, reason: LockReason) -> Task<Message> {
+        self.vault_unlocked = false;
+        self.bookmarks.clear();
+        self.show_bookmarks = false;
+
+        let local_fs: Arc<dyn FileSystem> = Arc::new(LocalFs::new());
+        let fallback_dir = std::env::current_dir()
+            .map(VfsPath::local)
+            .unwrap_or_else(|_| VfsPath::local(if cfg!(windows) { r"C:\" } else { "/" }));
+
+        let mut reload = Vec::new();
+        for id in [PaneId::Left, PaneId::Right] {
+            if self.pane(id).label.protocol != Protocol::Local {
+                let pane = self.pane_mut(id);
+                pane.label = ConnectionLabel {
+                    title: "Lokal".into(),
+                    protocol: Protocol::Local,
+                    host: None,
+                    port: 0,
+                    username: String::new(),
+                };
+                pane.session_id = None;
+                pane.fs = local_fs.clone();
+                pane.current_path = fallback_dir.clone();
+                pane.path_input = fallback_dir.as_str().to_string();
+                pane.selected.clear();
+                reload.push(self.load_dir_task(id, fallback_dir.clone()));
+            }
+        }
+
+        let msg = match reason {
+            LockReason::Manual => "Vault gesperrt und Verbindungen getrennt",
+            LockReason::Inactivity => "Auto-Lock: Vault wegen Inaktivität gesperrt",
+        };
+        self.status_toast = Some(msg.into());
+        Task::batch(reload)
+    }
+
+    fn load_bookmarks_task(&self) -> Task<Message> {
+        let vault = self.vault.clone();
+        Task::perform(
+            async move {
+                vault
+                    .with_data(|d| d.bookmarks.clone())
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::BookmarksLoaded,
+        )
+    }
+
+    fn connect_bookmark(&mut self, bm: Bookmark) -> Task<Message> {
+        let proto = match bm.protocol {
+            Protocol::Sftp | Protocol::Scp => QuickProtocol::Sftp,
+            Protocol::Ftp => QuickProtocol::Ftp,
+            Protocol::FtpsExplicit => QuickProtocol::FtpsExplicit,
+            Protocol::FtpsImplicit => QuickProtocol::FtpsImplicit,
+            Protocol::WebDav => QuickProtocol::WebDav,
+            Protocol::WebDavs => QuickProtocol::WebDavs,
+            Protocol::S3 => QuickProtocol::S3,
+            Protocol::Local | Protocol::Smb => {
+                self.status_toast = Some(format!(
+                    "Protokoll {:?} noch nicht über Lesezeichen verbindbar",
+                    bm.protocol
+                ));
+                return Task::none();
+            }
+        };
+
+        match bm.auth {
+            AuthMethod::Password(pw) => {
+                self.modal = ActiveModal::QuickConnect {
+                    protocol: proto,
+                    host: bm.host,
+                    port: bm.port.to_string(),
+                    username: bm.username,
+                    password: pw.expose().to_string(),
+                    bucket_or_path: bm.initial_path.unwrap_or_default(),
+                    error: None,
+                };
+                self.handle_quick_connect()
+            }
+            AuthMethod::S3Credentials {
+                access_key_id,
+                secret_access_key,
+                ..
+            } => {
+                self.modal = ActiveModal::QuickConnect {
+                    protocol: QuickProtocol::S3,
+                    host: bm.host,
+                    port: bm.port.to_string(),
+                    username: access_key_id,
+                    password: secret_access_key.expose().to_string(),
+                    bucket_or_path: bm.extra.s3_bucket.unwrap_or_default(),
+                    error: None,
+                };
+                self.handle_quick_connect()
+            }
+            _ => {
+                self.modal = ActiveModal::QuickConnect {
+                    protocol: proto,
+                    host: bm.host,
+                    port: bm.port.to_string(),
+                    username: bm.username,
+                    password: String::new(),
+                    bucket_or_path: bm.initial_path.unwrap_or_default(),
+                    error: Some("Bitte Passwort eingeben".into()),
+                };
                 Task::none()
             }
         }
@@ -1118,8 +1362,7 @@ impl FerrumApp {
             }
         };
 
-        let existing = Vec::new();
-        let plan = plan_import(&existing, report.candidates);
+        let plan = plan_import(&self.bookmarks, report.candidates);
         self.modal = ActiveModal::Import {
             source_label: if is_filezilla {
                 "FileZilla sitemanager.xml".into()
@@ -1164,6 +1407,14 @@ impl FerrumApp {
                 .padding([5, 10])
                 .style(theme::ghost_button(p, false))
                 .on_press(Message::OpenQuickConnect),
+                button(
+                    text(format!("Lesezeichen ({})", self.bookmarks.len()))
+                        .size(12)
+                        .color(p.text_primary),
+                )
+                .padding([5, 8])
+                .style(theme::ghost_button(p, self.show_bookmarks))
+                .on_press(Message::ToggleBookmarks),
                 button(
                     row![
                         icons::import(13.0, p.text_secondary),
@@ -1269,15 +1520,69 @@ impl FerrumApp {
             panes::view_pane(&self.right, self.active_pane == PaneId::Right, p).map(Message::Pane),
         ]
         .spacing(10)
-        .padding([6, 12])
         .width(Length::Fill)
         .height(Length::Fill);
+
+        let workspace: Element<'_, Message> = if self.show_bookmarks {
+            let mut list = column![text("Vault-Lesezeichen").size(12).color(p.text_secondary),]
+                .spacing(4)
+                .padding([8, 10]);
+
+            if !self.vault_unlocked {
+                list = list.push(
+                    text("Vault entsperren, um Lesezeichen zu sehen.")
+                        .size(11)
+                        .color(p.text_muted),
+                );
+            } else if self.bookmarks.is_empty() {
+                list = list.push(
+                    text("Noch keine Lesezeichen. Nutze FileZilla- oder WinSCP-Import.")
+                        .size(11)
+                        .color(p.text_muted),
+                );
+            } else {
+                for bm in &self.bookmarks {
+                    let sub = format!("{:?} · {}", bm.protocol, bm.host);
+                    list = list.push(
+                        button(
+                            column![
+                                text(&bm.name).size(12).color(p.text_primary),
+                                text(sub).size(10).font(Font::MONOSPACE).color(p.text_muted),
+                            ]
+                            .spacing(1),
+                        )
+                        .width(Length::Fill)
+                        .padding([5, 6])
+                        .style(theme::ghost_button(p, false))
+                        .on_press(Message::ConnectBookmark(bm.id)),
+                    );
+                }
+            }
+
+            let sidebar = container(scrollable(list).height(Length::Fill))
+                .width(Length::Fixed(220.0))
+                .height(Length::Fill)
+                .style(move |_| theme::pane_card(p, false));
+
+            row![sidebar, panes_row]
+                .spacing(10)
+                .padding([6, 12])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            container(panes_row)
+                .padding([6, 12])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
 
         let drawer_view =
             drawer::view_drawer(self.drawer_expanded, &self.transfer_jobs, p).map(Message::Drawer);
 
         let base = container(
-            column![toolbar, divider, action_bar, panes_row, drawer_view]
+            column![toolbar, divider, action_bar, workspace, drawer_view]
                 .width(Length::Fill)
                 .height(Length::Fill),
         )
