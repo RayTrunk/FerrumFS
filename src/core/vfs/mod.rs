@@ -1,3 +1,4 @@
+pub mod local;
 pub mod registry;
 
 use std::fmt;
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+pub use local::LocalFs;
 pub use registry::{ConnectionRegistry, SessionId};
 
 /// Boxed async reader returned by `FileSystem::open_read`.
