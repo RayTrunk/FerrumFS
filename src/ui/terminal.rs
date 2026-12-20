@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Default local path where FAROTERM is installed on this Windows machine.
 #[cfg(windows)]
@@ -151,9 +151,18 @@ pub fn build_faroterm_args(target: &TerminalTarget) -> Vec<String> {
 pub fn open_terminal(target: &TerminalTarget) -> Result<String, String> {
     if let Some(faroterm) = find_faroterm_binary() {
         let args = build_faroterm_args(target);
-        Command::new(&faroterm)
-            .args(&args)
-            .spawn()
+        let mut cmd = Command::new(&faroterm);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            cmd.creation_flags(DETACHED_PROCESS);
+        }
+        cmd.spawn()
             .map(|_| format!("FAROTERM geöffnet ({})", faroterm.display()))
             .map_err(|e| format!("FAROTERM konnte nicht gestartet werden: {e}"))?;
         return Ok("FAROTERM geöffnet".into());
