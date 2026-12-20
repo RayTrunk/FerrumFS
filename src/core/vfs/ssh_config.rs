@@ -119,7 +119,9 @@ pub fn parse_ssh_config(content: &str) -> Vec<SshHostConfig> {
 fn split_directive(line: &str) -> Option<(&str, &str)> {
     let idx = line.find(|c: char| c.is_whitespace() || c == '=')?;
     let key = line[..idx].trim();
-    let val = line[idx..].trim_start_matches(|c: char| c.is_whitespace() || c == '=').trim();
+    let val = line[idx..]
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '=')
+        .trim();
     if key.is_empty() || val.is_empty() {
         None
     } else {
@@ -187,10 +189,7 @@ Host staging
         assert_eq!(hosts[0].hostname, "192.168.10.20");
         assert_eq!(hosts[0].user.as_deref(), Some("admin"));
         assert_eq!(hosts[0].port, 2222);
-        assert_eq!(
-            hosts[0].identity_file.as_deref(),
-            Some("~/.ssh/id_ed25519")
-        );
+        assert_eq!(hosts[0].identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
 
         assert_eq!(hosts[1].alias, "staging");
         assert_eq!(hosts[1].hostname, "staging.example.com");

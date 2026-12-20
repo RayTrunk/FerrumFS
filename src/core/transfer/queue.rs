@@ -263,7 +263,9 @@ impl TransferQueue {
                         return;
                     }
                     Err(e) => {
-                        queue.set_status(id, TransferStatus::Failed(e.to_string())).await;
+                        queue
+                            .set_status(id, TransferStatus::Failed(e.to_string()))
+                            .await;
                         return;
                     }
                 }
@@ -277,7 +279,11 @@ impl TransferQueue {
                 Ok(JobOutcome::Completed) => queue.set_status(id, TransferStatus::Completed).await,
                 Ok(JobOutcome::Skipped) => queue.set_status(id, TransferStatus::Skipped).await,
                 Ok(JobOutcome::Cancelled) => queue.set_status(id, TransferStatus::Cancelled).await,
-                Err(e) => queue.set_status(id, TransferStatus::Failed(e.to_string())).await,
+                Err(e) => {
+                    queue
+                        .set_status(id, TransferStatus::Failed(e.to_string()))
+                        .await
+                }
             }
         });
     }
@@ -391,8 +397,9 @@ impl TransferQueue {
         dst_fs: &'a dyn FileSystem,
         dst_dir: &'a VfsPath,
         control_rx: &'a mut watch::Receiver<JobControl>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<JobOutcome, VfsError>> + Send + 'a>>
-    {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<JobOutcome, VfsError>> + Send + 'a>,
+    > {
         Box::pin(async move {
             match dst_fs.mkdir(dst_dir).await {
                 Ok(()) | Err(VfsError::AlreadyExists(_)) => {}
@@ -408,7 +415,13 @@ impl TransferQueue {
                 if child.is_dir() {
                     let res = self
                         .copy_dir_recursive(
-                            id, batch_id, src_fs, &child.path, dst_fs, &child_dst, control_rx,
+                            id,
+                            batch_id,
+                            src_fs,
+                            &child.path,
+                            dst_fs,
+                            &child_dst,
+                            control_rx,
                         )
                         .await?;
                     if res == JobOutcome::Cancelled {
@@ -487,9 +500,9 @@ impl TransferQueue {
                 .await
                 .map_err(|_| VfsError::Protocol("conflict handler channel closed".into()))?;
 
-            let decision: ConflictDecision = rx
-                .await
-                .map_err(|_| VfsError::Protocol("conflict prompt dropped without decision".into()))?;
+            let decision: ConflictDecision = rx.await.map_err(|_| {
+                VfsError::Protocol("conflict prompt dropped without decision".into())
+            })?;
 
             if decision.apply_to_all {
                 self.inner
@@ -839,13 +852,25 @@ mod tests {
             .unwrap();
 
         // Both jobs complete without a second prompt
-        assert_eq!(wait_for_terminal(&queue, id1).await.status, TransferStatus::Completed);
-        assert_eq!(wait_for_terminal(&queue, id2).await.status, TransferStatus::Completed);
+        assert_eq!(
+            wait_for_terminal(&queue, id1).await.status,
+            TransferStatus::Completed
+        );
+        assert_eq!(
+            wait_for_terminal(&queue, id2).await.status,
+            TransferStatus::Completed
+        );
 
         assert_eq!(std::fs::read(&f1_dst).unwrap(), b"OLD-1");
-        assert_eq!(std::fs::read(dst_dir.path().join("doc1 (1).txt")).unwrap(), b"NEW-1");
+        assert_eq!(
+            std::fs::read(dst_dir.path().join("doc1 (1).txt")).unwrap(),
+            b"NEW-1"
+        );
         assert_eq!(std::fs::read(&f2_dst).unwrap(), b"OLD-2");
-        assert_eq!(std::fs::read(dst_dir.path().join("doc2 (1).txt")).unwrap(), b"NEW-2");
+        assert_eq!(
+            std::fs::read(dst_dir.path().join("doc2 (1).txt")).unwrap(),
+            b"NEW-2"
+        );
 
         // Verify KeepNewer skips when destination is not older (same/newer mtime)
         let keep_src = src_dir.path().join("keep.txt");
@@ -878,7 +903,10 @@ mod tests {
                 apply_to_all: false,
             })
             .unwrap();
-        assert_eq!(wait_for_terminal(&queue, id3).await.status, TransferStatus::Skipped);
+        assert_eq!(
+            wait_for_terminal(&queue, id3).await.status,
+            TransferStatus::Skipped
+        );
         assert_eq!(std::fs::read(&keep_dst).unwrap(), b"DST");
     }
 

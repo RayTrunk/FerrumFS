@@ -195,7 +195,10 @@ mod tests {
             ),
         };
 
-        let mut plan = plan_import(&[existing_bm.clone()], vec![exact_dup, conflict, fresh]);
+        let mut plan = plan_import(
+            std::slice::from_ref(&existing_bm),
+            vec![exact_dup, conflict, fresh],
+        );
         assert_eq!(plan.items.len(), 3);
         assert_eq!(
             plan.items[0].status,
@@ -227,7 +230,11 @@ mod tests {
             }
         );
         assert_eq!(vault.bookmarks.len(), 2);
-        let updated = vault.bookmarks.iter().find(|b| b.id == existing_id).unwrap();
+        let updated = vault
+            .bookmarks
+            .iter()
+            .find(|b| b.id == existing_id)
+            .unwrap();
         match &updated.auth {
             AuthMethod::Password(p) => assert_eq!(p.expose(), "newpass"),
             other => panic!("expected updated password, got {other:?}"),

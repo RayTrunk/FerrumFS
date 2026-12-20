@@ -146,11 +146,9 @@ impl SftpFs {
                     .map_err(|e| VfsError::AuthFailed(e.to_string()))?
             }
             SshAuth::PrivateKeyPem { pem, passphrase } => {
-                let key = decode_secret_key(
-                    pem.expose(),
-                    passphrase.as_ref().map(SecretString::expose),
-                )
-                .map_err(|e| VfsError::AuthFailed(format!("key decode failed: {e}")))?;
+                let key =
+                    decode_secret_key(pem.expose(), passphrase.as_ref().map(SecretString::expose))
+                        .map_err(|e| VfsError::AuthFailed(format!("key decode failed: {e}")))?;
                 handle
                     .authenticate_publickey(
                         &config.username,
@@ -168,7 +166,9 @@ impl SftpFs {
         };
 
         if !authed {
-            return Err(VfsError::AuthFailed("SSH server rejected credentials".into()));
+            return Err(VfsError::AuthFailed(
+                "SSH server rejected credentials".into(),
+            ));
         }
 
         let channel = handle
@@ -359,7 +359,11 @@ impl FileSystem for SftpFs {
         let _ = self.session.close().await;
         if let Some(handle) = self.ssh_handle.lock().await.take() {
             let _ = handle
-                .disconnect(russh::Disconnect::ByApplication, "Vault locked or closed", "")
+                .disconnect(
+                    russh::Disconnect::ByApplication,
+                    "Vault locked or closed",
+                    "",
+                )
                 .await;
         }
         Ok(())

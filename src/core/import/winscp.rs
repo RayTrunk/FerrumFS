@@ -99,11 +99,7 @@ pub fn parse_winscp_ini(ini: &str) -> Result<ImportReport, ImportError> {
     Ok(report)
 }
 
-fn process_session(
-    section: &str,
-    kv: &HashMap<String, String>,
-    report: &mut ImportReport,
-) {
+fn process_session(section: &str, kv: &HashMap<String, String>, report: &mut ImportReport) {
     let Some(encoded_name) = section.strip_prefix("Sessions\\") else {
         return;
     };
@@ -213,11 +209,12 @@ mod tests {
         let encode_byte = |b: u8| -> u8 { (!b) ^ PW_MAGIC };
         let combined = format!("{username}{hostname}{password}");
         let salt = [0x11u8, 0x22, 0x33];
-        let mut out = Vec::new();
-        out.push(encode_byte(PW_FLAG));
-        out.push(encode_byte(0x00));
-        out.push(encode_byte(combined.len() as u8));
-        out.push(encode_byte(salt.len() as u8));
+        let mut out = vec![
+            encode_byte(PW_FLAG),
+            encode_byte(0x00),
+            encode_byte(combined.len() as u8),
+            encode_byte(salt.len() as u8),
+        ];
         for s in salt {
             out.push(encode_byte(s));
         }

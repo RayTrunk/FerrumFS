@@ -126,7 +126,11 @@ impl FileSystem for LocalFs {
             .map_err(|e| Self::map_io_err(path, e))?;
 
         let mut entries = Vec::new();
-        while let Some(item) = rd.next_entry().await.map_err(|e| Self::map_io_err(path, e))? {
+        while let Some(item) = rd
+            .next_entry()
+            .await
+            .map_err(|e| Self::map_io_err(path, e))?
+        {
             let item_path = item.path();
             let name = item.file_name().to_string_lossy().into_owned();
             let meta = fs::symlink_metadata(&item_path)

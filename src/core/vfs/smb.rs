@@ -41,9 +41,7 @@ mod enabled {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::core::vfs::{
-        BoxAsyncRead, BoxAsyncWrite, Capabilities, Entry, Protocol, VfsPath,
-    };
+    use crate::core::vfs::{BoxAsyncRead, BoxAsyncWrite, Capabilities, Entry, Protocol, VfsPath};
 
     /// Feature-gated SMB adapter boundary.
     pub struct SmbFs {
@@ -104,11 +102,7 @@ mod enabled {
             )))
         }
 
-        async fn open_read(
-            &self,
-            path: &VfsPath,
-            _offset: u64,
-        ) -> Result<BoxAsyncRead, VfsError> {
+        async fn open_read(&self, path: &VfsPath, _offset: u64) -> Result<BoxAsyncRead, VfsError> {
             Err(VfsError::Unsupported(format!(
                 "SMB backend transport not yet wired for {}",
                 path

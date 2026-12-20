@@ -67,12 +67,7 @@ impl SpeedTracker {
     }
 
     pub fn eta_seconds(&mut self, remaining_bytes: u64) -> Option<u64> {
-        let bps = self.bytes_per_sec();
-        if bps == 0 {
-            None
-        } else {
-            Some(remaining_bytes / bps)
-        }
+        remaining_bytes.checked_div(self.bytes_per_sec())
     }
 }
 
@@ -187,16 +182,28 @@ mod tests {
         let total = payload.len() as u64;
         let handle = tokio::spawn(async move {
             let fs = LocalFs::new();
-            stream_copy_file(&fs, &src_c, &fs, &dst_c, total, 0, &mut rx, |_, _, _, paused| {
-                if paused {
-                    paused_flag.store(true, Ordering::SeqCst);
-                }
-            })
+            stream_copy_file(
+                &fs,
+                &src_c,
+                &fs,
+                &dst_c,
+                total,
+                0,
+                &mut rx,
+                |_, _, _, paused| {
+                    if paused {
+                        paused_flag.store(true, Ordering::SeqCst);
+                    }
+                },
+            )
             .await
         });
 
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(paused_seen.load(Ordering::SeqCst), "worker should report paused");
+        assert!(
+            paused_seen.load(Ordering::SeqCst),
+            "worker should report paused"
+        );
         assert!(!handle.is_finished(), "worker must block while paused");
 
         tx.send(JobControl::Running).unwrap();

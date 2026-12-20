@@ -207,7 +207,8 @@ impl FileSystem for FtpFs {
             .await
             .map_err(|e| Self::map_ftp_err(path.as_str(), e))?;
         let modified = ftp.mdtm(path.as_str()).await.ok().map(|dt| {
-            std::time::UNIX_EPOCH + std::time::Duration::from_secs(dt.and_utc().timestamp().max(0) as u64)
+            std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(dt.and_utc().timestamp().max(0) as u64)
         });
         let name = path.file_name().unwrap_or("/").to_string();
         Ok(Entry {

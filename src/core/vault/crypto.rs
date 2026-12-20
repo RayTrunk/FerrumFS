@@ -225,7 +225,10 @@ pub fn decrypt_vault(
 /// Atomically persist encrypted vault bytes to `path` using a temp file in the same directory.
 /// Sets `0600` permissions on Unix, flushes via `sync_all()`, and atomically replaces `path`.
 pub fn save_vault_atomic(path: &Path, encrypted_bytes: &[u8]) -> Result<(), VaultError> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
 
     let mut tmp = NamedTempFile::new_in(parent)?;
@@ -321,7 +324,11 @@ mod tests {
         let save1 = encrypt_vault_with_key(&data, &key, salt, kdf).unwrap();
         let save2 = encrypt_vault_with_key(&data, &key, salt, kdf).unwrap();
 
-        assert_ne!(&save1[35..59], &save2[35..59], "nonces must be unique per save");
+        assert_ne!(
+            &save1[35..59],
+            &save2[35..59],
+            "nonces must be unique per save"
+        );
         assert_ne!(&save1[HEADER_LEN..], &save2[HEADER_LEN..]);
     }
 

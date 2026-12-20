@@ -102,11 +102,13 @@ impl S3Fs {
         path.as_str().trim_start_matches('/').to_string()
     }
 
-    fn build_url_and_host(&self, key: &str, query: &[(String, String)]) -> (String, String, String) {
+    fn build_url_and_host(
+        &self,
+        key: &str,
+        query: &[(String, String)],
+    ) -> (String, String, String) {
         let ep = self.config.endpoint.trim_end_matches('/');
-        let (scheme, rest) = ep
-            .split_once("://")
-            .unwrap_or(("https", ep));
+        let (scheme, rest) = ep.split_once("://").unwrap_or(("https", ep));
 
         let encoded_key = encode_s3_path(key);
         let (host, canonical_uri) = if self.config.force_path_style {
@@ -227,7 +229,10 @@ pub fn sign_v4_headers(
     let scope = format!("{date_stamp}/{region}/s3/aws4_request");
     let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{canonical_request_hash}");
 
-    let k_date = hmac_sha256(format!("AWS4{secret_access_key}").as_bytes(), date_stamp.as_bytes());
+    let k_date = hmac_sha256(
+        format!("AWS4{secret_access_key}").as_bytes(),
+        date_stamp.as_bytes(),
+    );
     let k_region = hmac_sha256(&k_date, region.as_bytes());
     let k_service = hmac_sha256(&k_region, b"s3");
     let k_signing = hmac_sha256(&k_service, b"aws4_request");
@@ -511,21 +516,23 @@ impl FileSystem for S3Fs {
         let client = self.client.clone();
         let path_owned = path.clone();
 
-        Ok(Box::pin(BufferedHttpPutWriter::new(move |body: Bytes| async move {
-            let resp = client
-                .request(Method::PUT, &url)
-                .headers(headers)
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| VfsError::ConnectionLost(e.to_string()))?;
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                return Err(Self::map_status(&path_owned, status, &text));
-            }
-            Ok(())
-        })))
+        Ok(Box::pin(BufferedHttpPutWriter::new(
+            move |body: Bytes| async move {
+                let resp = client
+                    .request(Method::PUT, &url)
+                    .headers(headers)
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|e| VfsError::ConnectionLost(e.to_string()))?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    return Err(Self::map_status(&path_owned, status, &text));
+                }
+                Ok(())
+            },
+        )))
     }
 
     async fn disconnect(&self) -> Result<(), VfsError> {
@@ -683,10 +690,13 @@ where
     }
 }
 
+type UploadFuture = Pin<Box<dyn std::future::Future<Output = Result<(), VfsError>> + Send>>;
+type UploadFn = Box<dyn FnOnce(Bytes) -> UploadFuture + Send>;
+
 /// `AsyncWrite` adapter that flushes the written payload via an async HTTP PUT future on `shutdown()`.
 pub(crate) struct BufferedHttpPutWriter {
     buf: Vec<u8>,
-    uploader: Option<Box<dyn FnOnce(Bytes) -> Pin<Box<dyn std::future::Future<Output = Result<(), VfsError>> + Send>> + Send>>,
+    uploader: Option<UploadFn>,
     inflight: Option<oneshot::Receiver<Result<(), VfsError>>>,
 }
 
@@ -855,13 +865,20 @@ mod tests {
 
         let entries = fs.list_dir(&VfsPath::remote("/")).await.unwrap();
         assert_eq!(entries.len(), 2);
-        assert!(entries.iter().any(|e| e.name == "hello.txt" && e.size == 11));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name == "hello.txt" && e.size == 11)
+        );
         assert!(entries.iter().any(|e| e.name == "docs" && e.is_dir()));
 
         let st = fs.stat(&VfsPath::remote("/hello.txt")).await.unwrap();
         assert_eq!(st.size, 11);
 
-        let mut reader = fs.open_read(&VfsPath::remote("/hello.txt"), 6).await.unwrap();
+        let mut reader = fs
+            .open_read(&VfsPath::remote("/hello.txt"), 6)
+            .await
+            .unwrap();
         let mut content = String::new();
         reader.read_to_string(&mut content).await.unwrap();
         assert_eq!(content, "world");
@@ -873,7 +890,9 @@ mod tests {
         writer.write_all(b"test").await.unwrap();
         writer.shutdown().await.unwrap();
 
-        fs.remove(&VfsPath::remote("/new.txt"), false).await.unwrap();
+        fs.remove(&VfsPath::remote("/new.txt"), false)
+            .await
+            .unwrap();
 
         server.await.unwrap();
     }

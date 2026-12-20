@@ -24,10 +24,21 @@ pub enum ImportSource {
 /// Non-fatal warnings surfaced during import preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportWarning {
-    MasterPasswordProtected { bookmark_name: String },
-    PasswordDecodeFailed { bookmark_name: String, reason: String },
-    UnsupportedProtocol { bookmark_name: String, raw: String },
-    SkippedMalformedEntry { label: String, reason: String },
+    MasterPasswordProtected {
+        bookmark_name: String,
+    },
+    PasswordDecodeFailed {
+        bookmark_name: String,
+        reason: String,
+    },
+    UnsupportedProtocol {
+        bookmark_name: String,
+        raw: String,
+    },
+    SkippedMalformedEntry {
+        label: String,
+        reason: String,
+    },
 }
 
 /// A parsed bookmark ready for preview and deduplication.

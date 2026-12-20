@@ -238,26 +238,28 @@ impl FileSystem for WebDavFs {
         let auth = self.config.auth.clone();
         let path_owned = path.clone();
 
-        Ok(Box::pin(BufferedHttpPutWriter::new(move |body: Bytes| async move {
-            let mut req = client.put(&url).body(body);
-            req = match &auth {
-                WebDavAuth::None => req,
-                WebDavAuth::Basic { username, password } => {
-                    req.basic_auth(username, Some(password.expose()))
+        Ok(Box::pin(BufferedHttpPutWriter::new(
+            move |body: Bytes| async move {
+                let mut req = client.put(&url).body(body);
+                req = match &auth {
+                    WebDavAuth::None => req,
+                    WebDavAuth::Basic { username, password } => {
+                        req.basic_auth(username, Some(password.expose()))
+                    }
+                    WebDavAuth::Bearer(tok) => req.bearer_auth(tok.expose()),
+                };
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| VfsError::ConnectionLost(e.to_string()))?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    return Err(Self::map_status(&path_owned, status, &text));
                 }
-                WebDavAuth::Bearer(tok) => req.bearer_auth(tok.expose()),
-            };
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| VfsError::ConnectionLost(e.to_string()))?;
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                return Err(Self::map_status(&path_owned, status, &text));
-            }
-            Ok(())
-        })))
+                Ok(())
+            },
+        )))
     }
 
     async fn disconnect(&self) -> Result<(), VfsError> {
@@ -333,10 +335,7 @@ fn parse_multistatus_xml(
                     if skip_self && entry_path == *base_path {
                         continue;
                     }
-                    let entry_name = entry_path
-                        .file_name()
-                        .unwrap_or("/")
-                        .to_string();
+                    let entry_name = entry_path.file_name().unwrap_or("/").to_string();
                     entries.push(Entry {
                         is_hidden: entry_name.starts_with('.'),
                         name: entry_name,
@@ -404,10 +403,9 @@ mod tests {
                         xml.len(),
                         xml
                     )
-                } else if first_line.starts_with("MKCOL /newdir") {
-                    "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .to_string()
-                } else if first_line.starts_with("PUT /upload.txt") {
+                } else if first_line.starts_with("MKCOL /newdir")
+                    || first_line.starts_with("PUT /upload.txt")
+                {
                     "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         .to_string()
                 } else if first_line.starts_with("GET /notes.txt") {
@@ -455,14 +453,20 @@ mod tests {
         w.write_all(b"abc").await.unwrap();
         w.shutdown().await.unwrap();
 
-        let mut r = fs.open_read(&VfsPath::remote("/notes.txt"), 0).await.unwrap();
+        let mut r = fs
+            .open_read(&VfsPath::remote("/notes.txt"), 0)
+            .await
+            .unwrap();
         let mut s = String::new();
         r.read_to_string(&mut s).await.unwrap();
         assert_eq!(s, "hello webdav");
 
-        fs.rename(&VfsPath::remote("/upload.txt"), &VfsPath::remote("/moved.txt"))
-            .await
-            .unwrap();
+        fs.rename(
+            &VfsPath::remote("/upload.txt"),
+            &VfsPath::remote("/moved.txt"),
+        )
+        .await
+        .unwrap();
         fs.remove(&VfsPath::remote("/moved.txt"), false)
             .await
             .unwrap();
