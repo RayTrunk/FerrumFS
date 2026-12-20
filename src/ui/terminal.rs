@@ -86,6 +86,22 @@ pub fn terminal_backend_name() -> &'static str {
     }
 }
 
+/// Validate SSH host/username to prevent option-injection (`-oProxyCommand=...`) and control chars.
+pub fn validate_ssh_target(host: &str, username: &str) -> Result<(), String> {
+    let bad_char = |c: char| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, ';' | '&' | '|' | '`' | '$' | '"' | '\'' | '<' | '>')
+    };
+    if host.is_empty() || host.starts_with('-') || host.chars().any(bad_char) {
+        return Err("Ungültiger SSH-Hostname".into());
+    }
+    if username.starts_with('-') || username.chars().any(bad_char) {
+        return Err("Ungültiger SSH-Benutzername".into());
+    }
+    Ok(())
+}
+
 /// Build the SSH argument list for direct execution via `faroterm -e ssh ...`.
 pub fn build_ssh_args(host: &str, port: u16, username: &str, remote_path: &str) -> Vec<String> {
     let user_host = if username.is_empty() {
@@ -98,8 +114,10 @@ pub fn build_ssh_args(host: &str, port: u16, username: &str, remote_path: &str) 
         args.push("-p".to_string());
         args.push(port.to_string());
     }
-    let escaped_path = remote_path.replace('\'', "'\\''");
+    let clean_path: String = remote_path.chars().filter(|c| !c.is_control()).collect();
+    let escaped_path = clean_path.replace('\'', "'\\''");
     args.push("-t".to_string());
+    args.push("--".to_string());
     args.push(user_host);
     args.push(format!("cd '{escaped_path}' && exec $SHELL -l"));
     args
@@ -156,6 +174,10 @@ pub fn build_ferrumterm_args(target: &TerminalTarget) -> Vec<String> {
 
 /// Launch GPU-accelerated FerrumTerm/FAROTERM (or fall back to the native OS terminal).
 pub fn open_terminal(target: &TerminalTarget) -> Result<String, String> {
+    if let TerminalTarget::RemoteSsh { host, username, .. } = target {
+        validate_ssh_target(host, username)?;
+    }
+
     if let Some(bin) = find_ferrumterm_binary() {
         let args = build_ferrumterm_args(target);
         let mut cmd = Command::new(&bin);
@@ -190,12 +212,16 @@ pub fn open_terminal(target: &TerminalTarget) -> Result<String, String> {
 
 #[cfg(windows)]
 fn spawn_local_terminal(path: &str) -> Result<String, String> {
-    Command::new("cmd")
-        .args(["/C", "start", "powershell", "-NoExit", "-Command"])
-        .arg(format!(
-            "Set-Location -LiteralPath '{}'",
-            path.replace('\'', "''")
-        ))
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let escaped = path.replace('\'', "''");
+    Command::new("powershell.exe")
+        .args([
+            "-NoExit",
+            "-Command",
+            &format!("Set-Location -LiteralPath '{escaped}'"),
+        ])
+        .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
         .map(|_| "PowerShell geöffnet".into())
         .map_err(|e| format!("Failed to open terminal: {e}"))
@@ -203,8 +229,11 @@ fn spawn_local_terminal(path: &str) -> Result<String, String> {
 
 #[cfg(windows)]
 fn spawn_ssh_terminal(ssh_cmd: &str) -> Result<String, String> {
-    Command::new("cmd")
-        .args(["/C", "start", "powershell", "-NoExit", "-Command", ssh_cmd])
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    Command::new("powershell.exe")
+        .args(["-NoExit", "-Command", ssh_cmd])
+        .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
         .map(|_| "SSH-Terminal geöffnet".into())
         .map_err(|e| format!("Failed to open SSH terminal: {e}"))
@@ -275,12 +304,21 @@ mod tests {
     fn test_build_ssh_command() {
         assert_eq!(
             build_ssh_command("prod.example.com", 22, "deploy", "/var/www"),
-            "ssh -t deploy@prod.example.com \"cd '/var/www' && exec $SHELL -l\""
+            "ssh -t -- deploy@prod.example.com \"cd '/var/www' && exec $SHELL -l\""
         );
         assert_eq!(
             build_ssh_command("host.local", 2222, "root", "/srv/app"),
-            "ssh -p 2222 -t root@host.local \"cd '/srv/app' && exec $SHELL -l\""
+            "ssh -p 2222 -t -- root@host.local \"cd '/srv/app' && exec $SHELL -l\""
         );
+    }
+
+    #[test]
+    fn test_validate_ssh_target_blocks_option_and_shell_injection() {
+        assert!(validate_ssh_target("prod.example.com", "deploy").is_ok());
+        assert!(validate_ssh_target("-oProxyCommand=id", "deploy").is_err());
+        assert!(validate_ssh_target("host.local", "-bad").is_err());
+        assert!(validate_ssh_target("host;id", "deploy").is_err());
+        assert!(validate_ssh_target("host.local", "user$(whoami)").is_err());
     }
 
     #[test]
@@ -321,6 +359,7 @@ mod tests {
                 "-p",
                 "2222",
                 "-t",
+                "--",
                 "deploy@prod.example.com",
                 "cd '/var/www' && exec $SHELL -l",
             ]

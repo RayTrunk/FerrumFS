@@ -176,15 +176,22 @@ impl fmt::Display for FerrumUser {
 }
 
 /// Argon2id-backed authenticator configured from `ferrumfs-server.toml`.
+/// Uses a dummy hash on unknown usernames to prevent timing-based user enumeration.
 #[derive(Debug)]
 struct ConfigAuthenticator {
     users: HashMap<String, UserEntry>,
+    dummy_hash: String,
 }
 
 impl ConfigAuthenticator {
     fn new(users: Vec<UserEntry>) -> Self {
         let map = users.into_iter().map(|u| (u.username.clone(), u)).collect();
-        Self { users: map }
+        let dummy_hash = hash_password("ferrumfs-dummy-timing-guard")
+            .unwrap_or_else(|_| "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+        Self {
+            users: map,
+            dummy_hash,
+        }
     }
 }
 
@@ -195,10 +202,11 @@ impl Authenticator<FerrumUser> for ConfigAuthenticator {
         username: &str,
         creds: &Credentials,
     ) -> Result<FerrumUser, AuthenticationError> {
-        let entry = self
-            .users
-            .get(username)
-            .ok_or(AuthenticationError::BadUser)?;
+        let Some(entry) = self.users.get(username) else {
+            let candidate = creds.password.as_deref().unwrap_or("");
+            let _ = verify_password_hash(candidate, &self.dummy_hash);
+            return Err(AuthenticationError::BadPassword);
+        };
 
         if entry.anonymous {
             return Ok(FerrumUser {
@@ -570,6 +578,21 @@ async fn run_cli() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_authenticator_returns_bad_password_for_unknown_user() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let auth = ConfigAuthenticator::new(vec![]);
+        let res = rt.block_on(auth.authenticate(
+            "nonexistent",
+            &Credentials {
+                password: Some("guess".into()),
+                certificate_chain: None,
+                source_ip: std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+            },
+        ));
+        assert!(matches!(res, Err(AuthenticationError::BadPassword)));
+    }
 
     #[test]
     fn test_hash_and_verify_password() {

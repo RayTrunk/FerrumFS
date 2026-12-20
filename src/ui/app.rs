@@ -9,6 +9,8 @@ use iced::widget::{
 use iced::{Alignment, Element, Font, Length, Subscription, Task, Theme, keyboard, time};
 use tokio::sync::{Mutex as TokioMutex, broadcast, mpsc, oneshot};
 
+use zeroize::Zeroizing;
+
 use super::drawer::{self, ConflictDialogMessage, ConflictDialogState, DrawerMessage};
 use super::icons;
 use super::keymap::{self, KeymapProfile, ShortcutAction};
@@ -28,13 +30,14 @@ use crate::core::vault::{
     spawn_lock_watchdog,
 };
 use crate::core::vfs::{
-    ConnectionRegistry, Entry, FileSystem, FtpConfig, FtpFs, FtpTlsMode, HostKeyPolicy, LocalFs,
-    Protocol, S3Config, S3Fs, SftpConfig, SftpFs, SshAuth, VfsPath, WebDavAuth, WebDavConfig,
-    WebDavFs,
+    ConnectionRegistry, Entry, FileSystem, FtpConfig, FtpFs, FtpTlsMode, LocalFs, Protocol,
+    S3Config, S3Fs, SftpConfig, SftpFs, SshAuth, VfsPath, WebDavAuth, WebDavConfig, WebDavFs,
+    sftp::tofu_host_key_policy,
 };
 
 /// Active modal overlay shown above the dual-pane workspace.
-#[derive(Debug, Clone)]
+/// Secret fields are stored in `Zeroizing<String>` and redacted in `Debug`.
+#[derive(Clone)]
 pub enum ActiveModal {
     None,
     NewFolder {
@@ -46,13 +49,13 @@ pub enum ActiveModal {
         host: String,
         port: String,
         username: String,
-        password: String,
+        password: Zeroizing<String>,
         bucket_or_path: String,
         error: Option<String>,
     },
     Vault {
         path: String,
-        passphrase: String,
+        passphrase: Zeroizing<String>,
         creating: bool,
         auto_lock_mins: u32,
         error: Option<String>,
@@ -65,6 +68,51 @@ pub enum ActiveModal {
     },
     Settings,
     About,
+}
+
+impl std::fmt::Debug for ActiveModal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ActiveModal::None => f.write_str("None"),
+            ActiveModal::NewFolder { pane, name } => f
+                .debug_struct("NewFolder")
+                .field("pane", pane)
+                .field("name", name)
+                .finish(),
+            ActiveModal::QuickConnect {
+                protocol,
+                host,
+                port,
+                username,
+                ..
+            } => f
+                .debug_struct("QuickConnect")
+                .field("protocol", protocol)
+                .field("host", host)
+                .field("port", port)
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            ActiveModal::Vault {
+                path,
+                creating,
+                auto_lock_mins,
+                ..
+            } => f
+                .debug_struct("Vault")
+                .field("path", path)
+                .field("passphrase", &"[REDACTED]")
+                .field("creating", creating)
+                .field("auto_lock_mins", auto_lock_mins)
+                .finish(),
+            ActiveModal::Import { source_label, .. } => f
+                .debug_struct("Import")
+                .field("source_label", source_label)
+                .finish(),
+            ActiveModal::Settings => f.write_str("Settings"),
+            ActiveModal::About => f.write_str("About"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,7 +489,7 @@ impl FerrumApp {
                     host: String::new(),
                     port: "22".into(),
                     username: String::new(),
-                    password: String::new(),
+                    password: Zeroizing::new(String::new()),
                     bucket_or_path: String::new(),
                     error: None,
                 };
@@ -517,7 +565,7 @@ impl FerrumApp {
             }
             Message::QuickPassChanged(v) => {
                 if let ActiveModal::QuickConnect { password, .. } = &mut self.modal {
-                    *password = v;
+                    *password = Zeroizing::new(v);
                 }
                 Task::none()
             }
@@ -565,7 +613,7 @@ impl FerrumApp {
             Message::OpenVaultModal => {
                 self.modal = ActiveModal::Vault {
                     path: Self::default_vault_path(),
-                    passphrase: String::new(),
+                    passphrase: Zeroizing::new(String::new()),
                     creating: !PathBuf::from(Self::default_vault_path()).exists(),
                     auto_lock_mins: 15,
                     error: None,
@@ -591,7 +639,7 @@ impl FerrumApp {
             }
             Message::VaultPassChanged(v) => {
                 if let ActiveModal::Vault { passphrase, .. } = &mut self.modal {
-                    *passphrase = v;
+                    *passphrase = Zeroizing::new(v);
                 }
                 Task::none()
             }
@@ -895,7 +943,7 @@ impl FerrumApp {
                     host: bm.host,
                     port: bm.port.to_string(),
                     username: bm.username,
-                    password: pw.expose().to_string(),
+                    password: Zeroizing::new(pw.expose().to_string()),
                     bucket_or_path: bm.initial_path.unwrap_or_default(),
                     error: None,
                 };
@@ -911,7 +959,7 @@ impl FerrumApp {
                     host: bm.host,
                     port: bm.port.to_string(),
                     username: access_key_id,
-                    password: secret_access_key.expose().to_string(),
+                    password: Zeroizing::new(secret_access_key.expose().to_string()),
                     bucket_or_path: bm.extra.s3_bucket.unwrap_or_default(),
                     error: None,
                 };
@@ -923,7 +971,7 @@ impl FerrumApp {
                     host: bm.host,
                     port: bm.port.to_string(),
                     username: bm.username,
-                    password: String::new(),
+                    password: Zeroizing::new(String::new()),
                     bucket_or_path: bm.initial_path.unwrap_or_default(),
                     error: Some("Bitte Passwort eingeben".into()),
                 };
@@ -1202,8 +1250,8 @@ impl FerrumApp {
                             host: host.clone(),
                             port: port_num,
                             username: username.clone(),
-                            auth: SshAuth::Password(SecretString::new(password)),
-                            host_key_policy: HostKeyPolicy::AcceptAny,
+                            auth: SshAuth::Password(SecretString::new(password.as_str())),
+                            host_key_policy: tofu_host_key_policy(host.clone(), port_num),
                             timeout: Duration::from_secs(15),
                         })
                         .await
@@ -1222,7 +1270,7 @@ impl FerrumApp {
                             host: host.clone(),
                             port: port_num,
                             username: username.clone(),
-                            password: SecretString::new(password),
+                            password: SecretString::new(password.as_str()),
                             tls_mode,
                         })
                         .await
@@ -1241,7 +1289,7 @@ impl FerrumApp {
                             base_url,
                             auth: WebDavAuth::Basic {
                                 username: username.clone(),
-                                password: SecretString::new(password),
+                                password: SecretString::new(password.as_str()),
                             },
                         })
                         .map_err(|e| e.to_string())?;
@@ -1257,7 +1305,7 @@ impl FerrumApp {
                             region: "us-east-1".into(),
                             bucket: bucket_or_path.trim().to_string(),
                             access_key_id: username.clone(),
-                            secret_access_key: SecretString::new(password),
+                            secret_access_key: SecretString::new(password.as_str()),
                             session_token: None,
                             force_path_style: true,
                         })
