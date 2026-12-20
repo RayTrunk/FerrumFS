@@ -1,6 +1,10 @@
+pub mod ftp;
 pub mod local;
 pub mod registry;
 pub mod s3;
+pub mod sftp;
+pub mod smb;
+pub mod ssh_config;
 pub mod webdav;
 
 use std::fmt;
@@ -13,9 +17,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+pub use ftp::{FtpConfig, FtpFs, FtpTlsMode};
 pub use local::LocalFs;
 pub use registry::{ConnectionRegistry, SessionId};
 pub use s3::{S3Config, S3Fs};
+pub use sftp::{HostKeyPolicy, SftpConfig, SftpFs, SshAuth};
+pub use smb::{SmbConfig, connect_smb};
+pub use ssh_config::{SshHostConfig, parse_ssh_config};
 pub use webdav::{WebDavAuth, WebDavConfig, WebDavFs};
 
 /// Boxed async reader returned by `FileSystem::open_read`.
