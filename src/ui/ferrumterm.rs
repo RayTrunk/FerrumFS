@@ -1,9 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use super::icons;
-use super::terminal::{TerminalTarget, build_ssh_args};
-use super::theme::{self, FerrumPalette};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::Dimensions;
@@ -13,13 +10,27 @@ use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::tty::{self, Options as PtyOptions, Shell};
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::text::Span;
+use iced::widget::{Space, button, column, container, rich_text, row, scrollable, span, text};
 use iced::{Alignment, Background, Border, Color, Element, Font, Length};
 
-const DEFAULT_COLS: usize = 100;
-const DEFAULT_LINES: usize = 14;
+use super::icons;
+use super::terminal::{TerminalTarget, build_ssh_args};
+use super::theme::{self, FerrumPalette};
+
+const DEFAULT_COLS: usize = 110;
+const DEFAULT_LINES: usize = 30;
+
+// Refined dark terminal surface tokens (cohesive with Ferrum-Blau)
+const TERM_BG: Color = Color::from_rgb(0.082, 0.090, 0.110); // #15171C
+const TERM_BAR_BG: Color = Color::from_rgb(0.110, 0.122, 0.149); // #1C1F26
+const TERM_BORDER: Color = Color::from_rgb(0.184, 0.204, 0.247); // #2F343F
+const TERM_FG: Color = Color::from_rgb(0.898, 0.914, 0.941); // #E5E9F0
+const TERM_MUTED: Color = Color::from_rgb(0.565, 0.604, 0.667); // #909AAA
+const TERM_ACCENT: Color = Color::from_rgb(0.357, 0.580, 0.784); // #5B94C8 Ferrum-Blau
 
 /// Shared event bridge from `alacritty_terminal`'s PTY thread into FerrumFS UI.
 #[derive(Clone)]
@@ -33,7 +44,10 @@ impl EventListener for TermEventBridge {
     fn send_event(&self, event: Event) {
         match event {
             Event::Title(t) => {
-                if let Ok(mut g) = self.title.lock() {
+                // Ignore noisy Windows executable path titles emitted by PowerShell/ConPTY
+                if !looks_like_exe_path(&t)
+                    && let Ok(mut g) = self.title.lock()
+                {
                     *g = Some(t);
                 }
                 if let Ok(mut d) = self.dirty.lock() {
@@ -58,10 +72,23 @@ impl EventListener for TermEventBridge {
     }
 }
 
-/// Snapshot of the visible terminal grid rendered by Iced.
+fn looks_like_exe_path(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    (lower.contains(":\\") || lower.starts_with('/'))
+        && (lower.ends_with(".exe") || lower.ends_with("pwsh") || lower.ends_with("powershell"))
+}
+
+/// One contiguous run of terminal text sharing the same foreground color.
+#[derive(Debug, Clone)]
+pub struct StyledRun {
+    pub text: String,
+    pub color: Color,
+}
+
+/// Snapshot of the visible terminal grid rendered by Iced with ANSI colors.
 #[derive(Debug, Clone, Default)]
 pub struct FerrumTermSnapshot {
-    pub lines: Vec<String>,
+    pub lines: Vec<Vec<StyledRun>>,
     pub cursor_line: usize,
     pub cursor_col: usize,
     pub title: String,
@@ -121,7 +148,7 @@ impl FerrumTerm {
             num_lines: DEFAULT_LINES as u16,
             num_cols: DEFAULT_COLS as u16,
             cell_width: 8,
-            cell_height: 16,
+            cell_height: 18,
         };
 
         let pty = tty::new(&pty_opts, window_size, 0)
@@ -177,27 +204,51 @@ impl FerrumTerm {
         }
     }
 
-    /// Update the visible grid snapshot from `alacritty_terminal`.
+    /// Update the visible grid snapshot from `alacritty_terminal` preserving ANSI foreground colors.
     pub fn refresh_snapshot(&mut self) {
         let term = self.term.lock();
         let grid = term.grid();
         let screen_lines = grid.screen_lines();
         let cols = grid.columns();
 
-        let mut lines = Vec::with_capacity(screen_lines);
-        for row in 0..screen_lines {
-            let line_idx = Line(row as i32);
-            let mut s = String::with_capacity(cols);
-            for col in 0..cols {
-                let cell = &grid[line_idx][Column(col)];
-                s.push(cell.c);
-            }
-            lines.push(s.trim_end().to_string());
-        }
-
+        // Find last non-empty row so we don't pad with dozens of useless blank lines
         let cursor = grid.cursor.point;
         let cursor_line = cursor.line.0.max(0) as usize;
         let cursor_col = cursor.column.0;
+
+        let mut lines = Vec::with_capacity(screen_lines);
+        for row in 0..screen_lines {
+            let line_idx = Line(row as i32);
+            let mut last_non_space = 0usize;
+            for col in (0..cols).rev() {
+                if grid[line_idx][Column(col)].c != ' ' {
+                    last_non_space = col + 1;
+                    break;
+                }
+            }
+            let effective_end = if row == cursor_line {
+                last_non_space.max(cursor_col)
+            } else {
+                last_non_space
+            };
+
+            let mut runs: Vec<StyledRun> = Vec::new();
+            for col in 0..effective_end {
+                let cell = &grid[line_idx][Column(col)];
+                let color = ansi_to_color(cell.fg);
+                if let Some(last) = runs.last_mut()
+                    && last.color == color
+                {
+                    last.text.push(cell.c);
+                } else {
+                    runs.push(StyledRun {
+                        text: cell.c.to_string(),
+                        color,
+                    });
+                }
+            }
+            lines.push(runs);
+        }
         drop(term);
 
         let title = self
@@ -238,9 +289,72 @@ impl Drop for FerrumTerm {
     }
 }
 
+fn ansi_to_color(c: AnsiColor) -> Color {
+    match c {
+        AnsiColor::Spec(rgb) => Color::from_rgb8(rgb.r, rgb.g, rgb.b),
+        AnsiColor::Named(named) => match named {
+            NamedColor::Black => Color::from_rgb8(0x28, 0x2C, 0x34),
+            NamedColor::Red | NamedColor::DimRed => Color::from_rgb8(0xE0, 0x6C, 0x75),
+            NamedColor::Green | NamedColor::DimGreen => Color::from_rgb8(0x98, 0xC3, 0x79),
+            NamedColor::Yellow | NamedColor::DimYellow => Color::from_rgb8(0xE5, 0xC0, 0x7B),
+            NamedColor::Blue | NamedColor::DimBlue => Color::from_rgb8(0x61, 0xAF, 0xEF),
+            NamedColor::Magenta | NamedColor::DimMagenta => Color::from_rgb8(0xC6, 0x78, 0xDD),
+            NamedColor::Cyan | NamedColor::DimCyan => Color::from_rgb8(0x56, 0xB6, 0xC2),
+            NamedColor::White | NamedColor::DimWhite => Color::from_rgb8(0xAB, 0xB2, 0xBF),
+            NamedColor::BrightBlack | NamedColor::DimBlack => Color::from_rgb8(0x5C, 0x63, 0x70),
+            NamedColor::BrightRed => Color::from_rgb8(0xF0, 0x7F, 0x88),
+            NamedColor::BrightGreen => Color::from_rgb8(0xA9, 0xD1, 0x8E),
+            NamedColor::BrightYellow => Color::from_rgb8(0xF0, 0xD0, 0x8C),
+            NamedColor::BrightBlue => Color::from_rgb8(0x74, 0xBF, 0xFA),
+            NamedColor::BrightMagenta => Color::from_rgb8(0xD3, 0x8E, 0xE8),
+            NamedColor::BrightCyan => Color::from_rgb8(0x69, 0xC8, 0xD4),
+            NamedColor::BrightWhite => Color::from_rgb8(0xE6, 0xEA, 0xF0),
+            NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::DimForeground => {
+                TERM_FG
+            }
+            _ => TERM_FG,
+        },
+        AnsiColor::Indexed(idx) => xterm_256_color(idx),
+    }
+}
+
+fn xterm_256_color(idx: u8) -> Color {
+    match idx {
+        0..=15 => ansi_to_color(AnsiColor::Named(match idx {
+            0 => NamedColor::Black,
+            1 => NamedColor::Red,
+            2 => NamedColor::Green,
+            3 => NamedColor::Yellow,
+            4 => NamedColor::Blue,
+            5 => NamedColor::Magenta,
+            6 => NamedColor::Cyan,
+            7 => NamedColor::White,
+            8 => NamedColor::BrightBlack,
+            9 => NamedColor::BrightRed,
+            10 => NamedColor::BrightGreen,
+            11 => NamedColor::BrightYellow,
+            12 => NamedColor::BrightBlue,
+            13 => NamedColor::BrightMagenta,
+            14 => NamedColor::BrightCyan,
+            _ => NamedColor::BrightWhite,
+        })),
+        16..=231 => {
+            let n = idx - 16;
+            let r = (n / 36) % 6;
+            let g = (n / 6) % 6;
+            let b = n % 6;
+            let to_u8 = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            Color::from_rgb8(to_u8(r), to_u8(g), to_u8(b))
+        }
+        232..=255 => {
+            let v = 8 + (idx - 232) * 10;
+            Color::from_rgb8(v, v, v)
+        }
+    }
+}
+
 /// Convert an Iced keyboard press event into ANSI/VT bytes for the PTY.
 pub fn key_to_bytes(key: &Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
-    // Ctrl+<letter> control codes (Ctrl+A = 0x01 .. Ctrl+Z = 0x1A)
     if modifiers.control()
         && let Key::Character(c) = key
     {
@@ -309,16 +423,21 @@ pub fn key_to_bytes(key: &Key, modifiers: Modifiers, app_cursor: bool) -> Option
 
 #[cfg(windows)]
 fn default_local_shell() -> Option<Shell> {
-    // Prefer PowerShell 7 (`pwsh.exe`) when available, otherwise let ConPTY use default PowerShell.
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let pwsh = dir.join("pwsh.exe");
             if pwsh.is_file() {
-                return Some(Shell::new(pwsh.to_string_lossy().into_owned(), Vec::new()));
+                return Some(Shell::new(
+                    pwsh.to_string_lossy().into_owned(),
+                    vec!["-NoLogo".into()],
+                ));
             }
         }
     }
-    Some(Shell::new("powershell.exe".to_string(), Vec::new()))
+    Some(Shell::new(
+        "powershell.exe".to_string(),
+        vec!["-NoLogo".into()],
+    ))
 }
 
 #[cfg(not(windows))]
@@ -327,7 +446,7 @@ fn default_local_shell() -> Option<Shell> {
     Some(Shell::new(sh, Vec::new()))
 }
 
-/// Messages emitted by the embedded FerrumTerm panel.
+/// Messages emitted by the embedded FerrumTerm panel/window.
 #[derive(Debug, Clone)]
 pub enum FerrumTermMessage {
     Focus,
@@ -341,10 +460,10 @@ pub fn view_ferrumterm<'a>(
     term: &'a FerrumTerm,
     palette: FerrumPalette,
 ) -> Element<'a, FerrumTermMessage> {
-    view_ferrumterm_inner(term, palette, Some(210.0))
+    view_ferrumterm_inner(term, palette, Some(220.0))
 }
 
-/// Render **FerrumTerm** filling its own dedicated native OS window.
+/// Render **FerrumTerm** filling its own dedicated native OS window with cohesive dark chrome.
 pub fn view_ferrumterm_window<'a>(
     term: &'a FerrumTerm,
     palette: FerrumPalette,
@@ -352,68 +471,97 @@ pub fn view_ferrumterm_window<'a>(
     view_ferrumterm_inner(term, palette, None)
 }
 
+fn dark_ghost_button() -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => Color::from_rgb(0.18, 0.20, 0.25),
+            _ => Color::TRANSPARENT,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: TERM_MUTED,
+            border: Border {
+                radius: 5.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
 fn view_ferrumterm_inner<'a>(
     term: &'a FerrumTerm,
     palette: FerrumPalette,
     fixed_height: Option<f32>,
 ) -> Element<'a, FerrumTermMessage> {
-    let term_bg = Color::from_rgb(0.078, 0.086, 0.106); // #14161A crisp dark console surface
-    let term_fg = Color::from_rgb(0.898, 0.914, 0.941); // #E5E9F0
-    let focus_border = if term.focused {
-        palette.accent
+    let is_standalone = fixed_height.is_none();
+
+    let status_pill: Element<'a, FerrumTermMessage> = if term.snapshot.exited {
+        text("Sitzung beendet")
+            .size(11)
+            .color(Color::from_rgb(0.90, 0.67, 0.27))
+            .into()
+    } else if !is_standalone && term.focused {
+        text("Aktiv").size(11).color(TERM_ACCENT).into()
     } else {
-        palette.border
+        Space::with_width(0).into()
     };
 
-    let status_badge = if term.snapshot.exited {
-        text("Beendet").size(10).color(palette.warning)
-    } else if term.focused {
-        text("Eingabe aktiv (Esc = Fokus abgeben)")
-            .size(10)
-            .color(palette.accent)
-    } else {
-        text("Klicken zum Tippen")
-            .size(10)
-            .color(palette.text_muted)
-    };
+    let header_bar = container(
+        row![
+            icons::terminal(14.0, TERM_ACCENT),
+            text(&term.snapshot.title).size(12).color(TERM_FG),
+            Space::with_width(8),
+            status_pill,
+            Space::with_width(Length::Fill),
+            button(text("Leeren").size(11).color(TERM_MUTED))
+                .padding([3, 10])
+                .style(dark_ghost_button())
+                .on_press(FerrumTermMessage::Clear),
+            button(text("Neu starten").size(11).color(TERM_MUTED))
+                .padding([3, 10])
+                .style(dark_ghost_button())
+                .on_press(FerrumTermMessage::Restart),
+            if !is_standalone {
+                Element::from(
+                    button(icons::close(13.0, TERM_MUTED))
+                        .padding([3, 6])
+                        .style(dark_ghost_button())
+                        .on_press(FerrumTermMessage::Close),
+                )
+            } else {
+                Space::with_width(0).into()
+            },
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 14])
+    .width(Length::Fill)
+    .style(|_| container::Style {
+        background: Some(Background::Color(TERM_BAR_BG)),
+        text_color: Some(TERM_FG),
+        ..Default::default()
+    });
 
-    let header = row![
-        icons::terminal(13.0, palette.accent),
-        text(&term.snapshot.title)
-            .size(12)
-            .color(palette.text_primary),
-        Space::with_width(8),
-        status_badge,
-        Space::with_width(Length::Fill),
-        button(text("Leeren").size(11).color(palette.text_secondary))
-            .padding([2, 8])
-            .style(theme::ghost_button(palette, false))
-            .on_press(FerrumTermMessage::Clear),
-        button(text("Neu").size(11).color(palette.text_secondary))
-            .padding([2, 8])
-            .style(theme::ghost_button(palette, false))
-            .on_press(FerrumTermMessage::Restart),
-        button(icons::close(13.0, palette.text_secondary))
-            .padding([2, 6])
-            .style(theme::ghost_button(palette, false))
-            .on_press(FerrumTermMessage::Close),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .padding([4, 10]);
-
-    let mut content = column![].spacing(1).padding([6, 10]);
-    for (idx, line) in term.snapshot.lines.iter().enumerate() {
-        let display = if idx == term.snapshot.cursor_line && !term.snapshot.exited {
-            let mut out = line.clone();
-            out.push('▌');
-            out
-        } else if line.is_empty() {
-            " ".to_string()
-        } else {
-            line.clone()
-        };
-        content = content.push(text(display).size(12).font(Font::MONOSPACE).color(term_fg));
+    let mut content = column![].spacing(2).padding([12, 16]);
+    for (idx, runs) in term.snapshot.lines.iter().enumerate() {
+        let mut spans: Vec<Span<'a, FerrumTermMessage>> = Vec::with_capacity(runs.len() + 1);
+        for run in runs {
+            spans.push(span(run.text.as_str()).color(run.color));
+        }
+        if idx == term.snapshot.cursor_line && !term.snapshot.exited {
+            spans.push(span(" ▌").color(TERM_ACCENT));
+        }
+        if spans.is_empty() {
+            spans.push(span(" ").color(TERM_FG));
+        }
+        content = content.push(
+            rich_text(spans)
+                .size(13.5)
+                .font(Font::MONOSPACE)
+                .line_height(1.3),
+        );
     }
 
     let scroll_height = match fixed_height {
@@ -429,9 +577,9 @@ fn view_ferrumterm_inner<'a>(
         )
         .width(Length::Fill)
         .height(scroll_height)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(term_bg)),
-            text_color: Some(term_fg),
+        .style(|_| container::Style {
+            background: Some(Background::Color(TERM_BG)),
+            text_color: Some(TERM_FG),
             ..Default::default()
         }),
     )
@@ -446,32 +594,41 @@ fn view_ferrumterm_inner<'a>(
 
     let divider = container(Space::with_height(Length::Fixed(1.0)))
         .width(Length::Fill)
-        .style(move |_| theme::hairline(palette));
+        .style(|_| container::Style {
+            background: Some(Background::Color(TERM_BORDER)),
+            ..Default::default()
+        });
 
     let root_height = match fixed_height {
         Some(_) => Length::Shrink,
         None => Length::Fill,
     };
 
-    container(column![header, divider, screen].height(root_height))
+    let border_color = if is_standalone {
+        TERM_BORDER
+    } else if term.focused {
+        palette.accent
+    } else {
+        TERM_BORDER
+    };
+
+    let _ = theme::hairline;
+
+    container(column![header_bar, divider, screen].height(root_height))
         .width(Length::Fill)
         .height(root_height)
         .style(move |_| container::Style {
-            background: Some(Background::Color(palette.bg_header)),
+            background: Some(Background::Color(TERM_BG)),
             border: Border {
-                color: if fixed_height.is_some() {
-                    focus_border
-                } else {
-                    palette.border
-                },
-                width: if fixed_height.is_some() { 1.0 } else { 0.0 },
-                radius: if fixed_height.is_some() {
-                    6.0.into()
-                } else {
+                color: border_color,
+                width: if is_standalone { 0.0 } else { 1.0 },
+                radius: if is_standalone {
                     0.0.into()
+                } else {
+                    6.0.into()
                 },
             },
-            text_color: Some(palette.text_primary),
+            text_color: Some(TERM_FG),
             ..Default::default()
         })
         .into()
@@ -480,6 +637,15 @@ fn view_ferrumterm_inner<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_looks_like_exe_path() {
+        assert!(looks_like_exe_path(
+            r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\pwsh.exe"
+        ));
+        assert!(!looks_like_exe_path("FerrumTerm — E:\\gemini\\FerrumFS"));
+        assert!(!looks_like_exe_path("deploy@prod: /var/www"));
+    }
 
     #[test]
     fn test_key_to_bytes_basic_and_ctrl() {
