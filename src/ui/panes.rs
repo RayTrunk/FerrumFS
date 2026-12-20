@@ -6,6 +6,7 @@ use chrono::{DateTime, Local};
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Font, Length};
 
+use super::i18n::Language;
 use super::icons;
 use super::theme::{self, FerrumPalette};
 use crate::core::vfs::{Entry, FileSystem, Protocol, SessionId, VfsPath};
@@ -157,6 +158,7 @@ pub fn view_pane<'a>(
     pane: &'a PaneState,
     active: bool,
     palette: FerrumPalette,
+    lang: Language,
 ) -> Element<'a, PaneMessage> {
     let id = pane.id;
 
@@ -240,7 +242,7 @@ pub fn view_pane<'a>(
     }
 
     // Editable path input
-    let path_bar = text_input("Pfad eingeben…", &pane.path_input)
+    let path_bar = text_input(lang.t("Enter path…", "Pfad eingeben…"), &pane.path_input)
         .on_input(move |s| PaneMessage::PathInputChanged(id, s))
         .on_submit(PaneMessage::PathInputSubmit(id))
         .size(12)
@@ -255,11 +257,11 @@ pub fn view_pane<'a>(
                 .size(11)
                 .color(palette.text_muted)
                 .width(Length::Fill),
-            text("Größe")
+            text(lang.t("Size", "Größe"))
                 .size(11)
                 .color(palette.text_muted)
                 .width(Length::Fixed(86.0)),
-            text("Geändert")
+            text(lang.t("Modified", "Geändert"))
                 .size(11)
                 .color(palette.text_muted)
                 .width(Length::Fixed(128.0)),
@@ -272,7 +274,7 @@ pub fn view_pane<'a>(
     // File list
     let list_body: Element<'a, PaneMessage> = if let Some(ref err) = pane.error {
         container(
-            text(format!("Fehler: {err}"))
+            text(format!("{}: {err}", lang.t("Error", "Fehler")))
                 .size(12)
                 .color(palette.danger),
         )
@@ -281,14 +283,18 @@ pub fn view_pane<'a>(
         .height(Length::Fill)
         .into()
     } else if pane.loading {
-        container(text("Lade Verzeichnis…").size(12).color(palette.text_muted))
-            .padding(16)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        container(
+            text(lang.t("Loading directory…", "Lade Verzeichnis…"))
+                .size(12)
+                .color(palette.text_muted),
+        )
+        .padding(16)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     } else if pane.entries.is_empty() {
         container(
-            text("Leeres Verzeichnis")
+            text(lang.t("Empty directory", "Leeres Verzeichnis"))
                 .size(12)
                 .color(palette.text_muted),
         )
@@ -369,16 +375,20 @@ pub fn view_pane<'a>(
     let footer = container(
         row![
             text(format!(
-                "{} Elemente · {} ausgewählt",
+                "{} {} · {} {}",
                 pane.entries.len(),
-                pane.selected.len()
+                lang.t("items", "Elemente"),
+                pane.selected.len(),
+                lang.t("selected", "ausgewählt")
             ))
             .size(11)
             .font(Font::MONOSPACE)
             .color(palette.text_muted),
             Space::with_width(Length::Fill),
             if active {
-                text("Aktiv").size(11).color(palette.accent)
+                text(lang.t("Active", "Aktiv"))
+                    .size(11)
+                    .color(palette.accent)
             } else {
                 text("").size(11)
             },

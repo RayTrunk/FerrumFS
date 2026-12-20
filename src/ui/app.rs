@@ -12,6 +12,7 @@ use tokio::sync::{Mutex as TokioMutex, broadcast, mpsc, oneshot};
 use zeroize::Zeroizing;
 
 use super::drawer::{self, ConflictDialogMessage, ConflictDialogState, DrawerMessage};
+use super::i18n::Language;
 use super::icons;
 use super::keymap::{self, KeymapProfile, ShortcutAction};
 use super::panes::{self, ConnectionLabel, PaneId, PaneMessage, PaneState};
@@ -188,6 +189,7 @@ pub enum Message {
     KeyPressed(keyboard::Key, keyboard::Modifiers),
     ToggleTheme,
     ToggleKeymap,
+    SetLanguage(Language),
     CopySelection,
     MoveSelection,
     OpenQuickConnect,
@@ -272,6 +274,7 @@ pub struct FerrumApp {
     theme_mode: ThemeMode,
     system_dark: bool,
     keymap: KeymapProfile,
+    lang: Language,
     drawer_expanded: bool,
     show_bookmarks: bool,
     bookmarks: Vec<Bookmark>,
@@ -319,7 +322,7 @@ impl FerrumApp {
         let left = PaneState::new(
             PaneId::Left,
             ConnectionLabel {
-                title: "Lokal".into(),
+                title: "Local".into(),
                 protocol: Protocol::Local,
                 host: None,
                 port: 0,
@@ -331,7 +334,7 @@ impl FerrumApp {
         let right = PaneState::new(
             PaneId::Right,
             ConnectionLabel {
-                title: "Lokal".into(),
+                title: "Local".into(),
                 protocol: Protocol::Local,
                 host: None,
                 port: 0,
@@ -353,6 +356,7 @@ impl FerrumApp {
             theme_mode: ThemeMode::Auto,
             system_dark: false,
             keymap: KeymapProfile::Commander,
+            lang: Language::default(),
             drawer_expanded: false,
             show_bookmarks: false,
             bookmarks: Vec::new(),
@@ -377,9 +381,9 @@ impl FerrumApp {
 
     pub fn title(&self) -> String {
         let vault_state = if self.vault_unlocked {
-            "Vault offen"
+            self.lang.t("Vault unlocked", "Vault offen")
         } else {
-            "Vault gesperrt"
+            self.lang.t("Vault locked", "Vault gesperrt")
         };
         format!("FerrumFS — Dual-Pane File Manager ({vault_state})")
     }
@@ -443,6 +447,11 @@ impl FerrumApp {
             Message::ToggleKeymap => {
                 self.keymap = self.keymap.toggle();
                 self.status_toast = Some(format!("Keymap: {}", self.keymap.label()));
+                Task::none()
+            }
+            Message::SetLanguage(lang) => {
+                self.lang = lang;
+                self.status_toast = Some(format!("Language: {}", lang.label()));
                 Task::none()
             }
             Message::DismissStatus => {
@@ -972,7 +981,7 @@ impl FerrumApp {
             if self.pane(id).label.protocol != Protocol::Local {
                 let pane = self.pane_mut(id);
                 pane.label = ConnectionLabel {
-                    title: "Lokal".into(),
+                    title: "Local".into(),
                     protocol: Protocol::Local,
                     host: None,
                     port: 0,
@@ -1500,7 +1509,9 @@ impl FerrumApp {
                 button(
                     row![
                         icons::server(13.0, p.accent),
-                        text("Verbinden").size(12).color(p.text_primary),
+                        text(self.lang.t("Connect", "Verbinden"))
+                            .size(12)
+                            .color(p.text_primary),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center)
@@ -1509,9 +1520,13 @@ impl FerrumApp {
                 .style(theme::ghost_button(p, false))
                 .on_press(Message::OpenQuickConnect),
                 button(
-                    text(format!("Lesezeichen ({})", self.bookmarks.len()))
-                        .size(12)
-                        .color(p.text_primary),
+                    text(format!(
+                        "{} ({})",
+                        self.lang.t("Bookmarks", "Lesezeichen"),
+                        self.bookmarks.len()
+                    ))
+                    .size(12)
+                    .color(p.text_primary),
                 )
                 .padding([5, 8])
                 .style(theme::ghost_button(p, self.show_bookmarks))
@@ -1565,7 +1580,7 @@ impl FerrumApp {
                     row![
                         vault_icon,
                         text(if self.vault_unlocked {
-                            "Sperren"
+                            self.lang.t("Lock", "Sperren")
                         } else {
                             "Vault"
                         })
@@ -1592,24 +1607,28 @@ impl FerrumApp {
 
         // Subtle action strip (Commander keys)
         let action_bar = row![
-            button(text("F5 Kopieren").size(11))
+            button(text(self.lang.t("F5 Copy", "F5 Kopieren")).size(11))
                 .padding([4, 10])
                 .style(theme::ghost_button(p, false))
                 .on_press(Message::CopySelection),
-            button(text("F6 Verschieben").size(11))
+            button(text(self.lang.t("F6 Move", "F6 Verschieben")).size(11))
                 .padding([4, 10])
                 .style(theme::ghost_button(p, false))
                 .on_press(Message::MoveSelection),
-            button(text("F7 Neuer Ordner").size(11))
+            button(text(self.lang.t("F7 New Folder", "F7 Neuer Ordner")).size(11))
                 .padding([4, 10])
                 .style(theme::ghost_button(p, false))
                 .on_press(Message::Pane(PaneMessage::PromptNewFolder(
                     self.active_pane
                 ))),
-            button(text("F8 Löschen").size(11).color(p.danger))
-                .padding([4, 10])
-                .style(theme::ghost_button(p, false))
-                .on_press(Message::Pane(PaneMessage::DeleteSelected(self.active_pane))),
+            button(
+                text(self.lang.t("F8 Delete", "F8 Löschen"))
+                    .size(11)
+                    .color(p.danger),
+            )
+            .padding([4, 10])
+            .style(theme::ghost_button(p, false))
+            .on_press(Message::Pane(PaneMessage::DeleteSelected(self.active_pane))),
             Space::with_width(Length::Fill),
             if let Some(ref toast) = self.status_toast {
                 Element::from(
@@ -1631,8 +1650,10 @@ impl FerrumApp {
             .style(move |_| theme::hairline(p));
 
         let panes_row = row![
-            panes::view_pane(&self.left, self.active_pane == PaneId::Left, p).map(Message::Pane),
-            panes::view_pane(&self.right, self.active_pane == PaneId::Right, p).map(Message::Pane),
+            panes::view_pane(&self.left, self.active_pane == PaneId::Left, p, self.lang)
+                .map(Message::Pane),
+            panes::view_pane(&self.right, self.active_pane == PaneId::Right, p, self.lang)
+                .map(Message::Pane),
         ]
         .spacing(10)
         .width(Length::Fill)
@@ -1694,7 +1715,8 @@ impl FerrumApp {
         };
 
         let drawer_view =
-            drawer::view_drawer(self.drawer_expanded, &self.transfer_jobs, p).map(Message::Drawer);
+            drawer::view_drawer(self.drawer_expanded, &self.transfer_jobs, p, self.lang)
+                .map(Message::Drawer);
 
         let base = container(
             column![toolbar, divider, action_bar, workspace, drawer_view]
@@ -1709,7 +1731,7 @@ impl FerrumApp {
         if let Some((_, ref conflict)) = self.active_conflict {
             return stack![
                 base,
-                drawer::view_conflict_dialog(conflict, p).map(Message::Conflict)
+                drawer::view_conflict_dialog(conflict, p, self.lang).map(Message::Conflict)
             ]
             .into();
         }
@@ -2006,7 +2028,9 @@ impl FerrumApp {
                     column![
                         row![
                             icons::settings(16.0, p.accent),
-                            text("Einstellungen").size(16).color(p.text_primary),
+                            text(self.lang.t("Settings", "Einstellungen"))
+                                .size(16)
+                                .color(p.text_primary),
                             Space::with_width(Length::Fill),
                             button(icons::close(14.0, p.text_secondary))
                                 .padding([2, 4])
@@ -2016,7 +2040,23 @@ impl FerrumApp {
                         .spacing(8)
                         .align_y(Alignment::Center),
                         row![
-                            text("Erscheinungsbild:")
+                            text(self.lang.t("Language:", "Sprache:"))
+                                .size(12)
+                                .color(p.text_secondary)
+                                .width(Length::Fixed(130.0)),
+                            button(text("English").size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(p, self.lang == Language::En))
+                                .on_press(Message::SetLanguage(Language::En)),
+                            button(text("Deutsch").size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(p, self.lang == Language::De))
+                                .on_press(Message::SetLanguage(Language::De)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        row![
+                            text(self.lang.t("Appearance:", "Erscheinungsbild:"))
                                 .size(12)
                                 .color(p.text_secondary)
                                 .width(Length::Fixed(130.0)),
@@ -2073,7 +2113,7 @@ impl FerrumApp {
                         .spacing(4),
                         row![
                             Space::with_width(Length::Fill),
-                            button(text("Fertig").size(12))
+                            button(text(self.lang.t("Done", "Fertig")).size(12))
                                 .padding([6, 16])
                                 .style(theme::primary_button(p))
                                 .on_press(Message::CloseModal),
@@ -2088,8 +2128,9 @@ impl FerrumApp {
             }
             ActiveModal::About => {
                 let version_line = format!(
-                    "FerrumFS V.{} (c) R.Trunk MIT Lizenz",
-                    env!("CARGO_PKG_VERSION")
+                    "FerrumFS V.{} (c) R.Trunk {}",
+                    env!("CARGO_PKG_VERSION"),
+                    self.lang.t("MIT License", "MIT Lizenz")
                 );
                 let card = container(
                     column![
@@ -2156,13 +2197,13 @@ impl FerrumApp {
                             }
                         },
                         row![
-                            button(text("Nach Updates suchen").size(12))
+                            button(text(self.lang.t("Check for Updates", "Nach Updates suchen")).size(12))
                                 .padding([6, 12])
                                 .style(theme::ghost_button(p, false))
                                 .on_press(Message::CheckForUpdates),
                             if matches!(self.update_status, UpdateStatus::Available(_)) {
                                 Element::from(
-                                    button(text("Installieren").size(12))
+                                    button(text(self.lang.t("Install", "Installieren")).size(12))
                                         .padding([6, 12])
                                         .style(theme::primary_button(p))
                                         .on_press(Message::InstallUpdate),
@@ -2171,7 +2212,7 @@ impl FerrumApp {
                                 Space::with_width(0).into()
                             },
                             Space::with_width(Length::Fill),
-                            button(text("Schließen").size(12))
+                            button(text(self.lang.t("Close", "Schließen")).size(12))
                                 .padding([6, 16])
                                 .style(theme::primary_button(p))
                                 .on_press(Message::CloseModal),

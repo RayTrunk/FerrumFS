@@ -3,6 +3,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Font, Length};
 
+use super::i18n::Language;
 use super::icons;
 use super::panes::format_size;
 use super::theme::{self, FerrumPalette};
@@ -24,6 +25,7 @@ pub fn view_drawer<'a>(
     expanded: bool,
     jobs: &'a [TransferSnapshot],
     palette: FerrumPalette,
+    lang: Language,
 ) -> Element<'a, DrawerMessage> {
     let active_count = jobs
         .iter()
@@ -46,13 +48,18 @@ pub fn view_drawer<'a>(
 
     let status_summary = if active_count > 0 {
         format!(
-            "Transfers: {active_count} aktiv · {}/s",
+            "Transfers: {active_count} {} · {}/s",
+            lang.t("active", "aktiv"),
             format_size(total_bps)
         )
     } else if jobs.is_empty() {
-        "Transfers: bereit".into()
+        lang.t("Transfers: ready", "Transfers: bereit").into()
     } else {
-        format!("Transfers: {} abgeschlossen", jobs.len())
+        format!(
+            "Transfers: {} {}",
+            jobs.len(),
+            lang.t("completed", "abgeschlossen")
+        )
     };
 
     let chevron = if expanded {
@@ -80,7 +87,7 @@ pub fn view_drawer<'a>(
         if !jobs.is_empty() {
             Element::from(
                 button(
-                    text("Fertige leeren")
+                    text(lang.t("Clear finished", "Fertige leeren"))
                         .size(11)
                         .color(palette.text_secondary),
                 )
@@ -104,9 +111,12 @@ pub fn view_drawer<'a>(
 
     let body: Element<'a, DrawerMessage> = if jobs.is_empty() {
         container(
-            text("Keine Transfers in der Warteschlange.")
-                .size(12)
-                .color(palette.text_muted),
+            text(lang.t(
+                "No transfers in queue.",
+                "Keine Transfers in der Warteschlange.",
+            ))
+            .size(12)
+            .color(palette.text_muted),
         )
         .padding([12, 16])
         .into()
@@ -130,16 +140,16 @@ pub fn view_drawer<'a>(
                 _ => "—".into(),
             };
             let status_label = match &job.status {
-                TransferStatus::Queued => "Wartet".to_string(),
+                TransferStatus::Queued => lang.t("Queued", "Wartet").to_string(),
                 TransferStatus::Running => {
                     format!("{}/s · ETA {eta}", format_size(job.bytes_per_sec))
                 }
-                TransferStatus::Paused => "Pausiert".to_string(),
-                TransferStatus::WaitingConflict => "Konflikt".to_string(),
-                TransferStatus::Completed => "Fertig".to_string(),
-                TransferStatus::Skipped => "Übersprungen".to_string(),
-                TransferStatus::Cancelled => "Abgebrochen".to_string(),
-                TransferStatus::Failed(e) => format!("Fehler: {e}"),
+                TransferStatus::Paused => lang.t("Paused", "Pausiert").to_string(),
+                TransferStatus::WaitingConflict => lang.t("Conflict", "Konflikt").to_string(),
+                TransferStatus::Completed => lang.t("Done", "Fertig").to_string(),
+                TransferStatus::Skipped => lang.t("Skipped", "Übersprungen").to_string(),
+                TransferStatus::Cancelled => lang.t("Cancelled", "Abgebrochen").to_string(),
+                TransferStatus::Failed(e) => format!("{}: {e}", lang.t("Error", "Fehler")),
             };
 
             let controls: Element<'a, DrawerMessage> = match job.status {
@@ -231,53 +241,74 @@ pub enum ConflictDialogMessage {
 pub fn view_conflict_dialog<'a>(
     state: &'a ConflictDialogState,
     palette: FerrumPalette,
+    lang: Language,
 ) -> Element<'a, ConflictDialogMessage> {
     let card = container(
         column![
-            text("Dateikonflikt").size(16).color(palette.text_primary),
-            text(format!(
-                "„{}“ existiert bereits im Zielordner.",
-                state.dest_name
-            ))
+            text(lang.t("File Conflict", "Dateikonflikt"))
+                .size(16)
+                .color(palette.text_primary),
+            text(match lang {
+                Language::En =>
+                    format!("\"{}\" already exists in the destination.", state.dest_name),
+                Language::De => format!("„{}“ existiert bereits im Zielordner.", state.dest_name),
+            })
             .size(12)
             .color(palette.text_secondary),
             row![
-                text(format!("Quelle: {}", format_size(state.source_size)))
-                    .size(11)
-                    .font(Font::MONOSPACE)
-                    .color(palette.text_secondary),
+                text(format!(
+                    "{}: {}",
+                    lang.t("Source", "Quelle"),
+                    format_size(state.source_size)
+                ))
+                .size(11)
+                .font(Font::MONOSPACE)
+                .color(palette.text_secondary),
                 Space::with_width(Length::Fill),
-                text(format!("Ziel: {}", format_size(state.dest_size)))
-                    .size(11)
-                    .font(Font::MONOSPACE)
-                    .color(palette.text_secondary),
+                text(format!(
+                    "{}: {}",
+                    lang.t("Destination", "Ziel"),
+                    format_size(state.dest_size)
+                ))
+                .size(11)
+                .font(Font::MONOSPACE)
+                .color(palette.text_secondary),
             ],
-            text_input("Neuer Dateiname…", &state.rename_input)
-                .on_input(ConflictDialogMessage::RenameChanged)
-                .size(12)
-                .padding([6, 8])
-                .style(theme::subtle_input(palette)),
-            checkbox("Auf alle weiteren Konflikte anwenden", state.apply_to_all)
-                .on_toggle(ConflictDialogMessage::ToggleApplyToAll)
-                .size(14)
-                .text_size(12),
+            text_input(
+                lang.t("New filename…", "Neuer Dateiname…"),
+                &state.rename_input
+            )
+            .on_input(ConflictDialogMessage::RenameChanged)
+            .size(12)
+            .padding([6, 8])
+            .style(theme::subtle_input(palette)),
+            checkbox(
+                lang.t(
+                    "Apply to all remaining conflicts",
+                    "Auf alle weiteren Konflikte anwenden"
+                ),
+                state.apply_to_all
+            )
+            .on_toggle(ConflictDialogMessage::ToggleApplyToAll)
+            .size(14)
+            .text_size(12),
             row![
-                button(text("Überspringen").size(12))
+                button(text(lang.t("Skip", "Überspringen")).size(12))
                     .padding([6, 12])
                     .style(theme::ghost_button(palette, false))
                     .on_press(ConflictDialogMessage::Choose(ConflictAction::Skip)),
-                button(text("Neuere behalten").size(12))
+                button(text(lang.t("Keep newer", "Neuere behalten")).size(12))
                     .padding([6, 12])
                     .style(theme::ghost_button(palette, false))
                     .on_press(ConflictDialogMessage::Choose(ConflictAction::KeepNewer)),
-                button(text("Umbenennen").size(12))
+                button(text(lang.t("Rename", "Umbenennen")).size(12))
                     .padding([6, 12])
                     .style(theme::ghost_button(palette, false))
                     .on_press(ConflictDialogMessage::Choose(ConflictAction::Rename(Some(
                         state.rename_input.clone(),
                     )))),
                 Space::with_width(Length::Fill),
-                button(text("Überschreiben").size(12))
+                button(text(lang.t("Overwrite", "Überschreiben")).size(12))
                     .padding([6, 14])
                     .style(theme::primary_button(palette))
                     .on_press(ConflictDialogMessage::Choose(ConflictAction::Overwrite)),
