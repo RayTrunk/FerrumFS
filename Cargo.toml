@@ -49,3 +49,16 @@ webpki-roots = "1"
 # Native GUI (Phase 2: Iced Elm Architecture + SVG Icons + Native File Dialogs)
 iced = { version = "0.13", features = ["svg", "tokio"] }
 rfd = "0.15"
+
+# Pure-Rust FTP/FTPS Server Daemon (`ferrumfs-server`)
+toml = "0.8"
+libunftp = "0.20"
+unftp-sbe-fs = "0.2"
+
+[[bin]]
+name = "ferrumfs"
+path = "src/main.rs"
+
+[[bin]]
+name = "ferrumfs-server"
+path = "src/bin/ferrumfs_server.rs"

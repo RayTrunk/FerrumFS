@@ -1,0 +1,33 @@
+# FerrumFS FTP/FTPS Server Configuration
+# Generate a password hash with:
+#   ferrumfs-server --hash-password
+# Validate this config with:
+#   ferrumfs-server --config ferrumfs-server.toml --check-config
+# Start the server with:
+#   ferrumfs-server --config ferrumfs-server.toml
+
+bind_addr = "127.0.0.1:2121"
+greeting = "FerrumFS FTP Server ready"
+
+# Passive mode port range (open these ports in your firewall for remote access)
+[passive_ports]
+min = 50000
+max = 50100
+
+# Optional public IP or DNS name advertised in PASV responses (useful behind NAT)
+# passive_host = "ftp.example.com"
+
+# Optional FTPS (Explicit TLS) configuration
+# [tls]
+# cert_path = "certs/server.crt"
+# key_path = "certs/server.key"
+# required = true
+
+# Configure one or more FTP users.
+# Passwords MUST be stored as Argon2id PHC hashes (never plaintext).
+[[users]]
+username = "demo"
+password_hash = "$argon2id$v=19$m=65536,t=3,p=4$REPLACE_WITH_OUTPUT_OF_HASH_PASSWORD"
+root_dir = "./ftp-root"
+readonly = false
+anonymous = false
