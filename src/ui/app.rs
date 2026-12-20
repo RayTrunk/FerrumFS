@@ -1055,7 +1055,7 @@ impl FerrumApp {
                     }
                 };
                 match open_terminal(&target) {
-                    Ok(()) => self.status_toast = Some("Terminal geöffnet".into()),
+                    Ok(msg) => self.status_toast = Some(msg),
                     Err(e) => self.status_toast = Some(e),
                 }
                 Task::none()

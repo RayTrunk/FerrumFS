@@ -200,7 +200,9 @@ pub fn view_pane<'a>(
         button(
             row![
                 icons::terminal(13.0, palette.text_secondary),
-                text("Terminal").size(11).color(palette.text_secondary),
+                text(super::terminal::terminal_backend_name())
+                    .size(11)
+                    .color(palette.text_secondary),
             ]
             .spacing(4)
             .align_y(Alignment::Center)
