@@ -1,5 +1,7 @@
 pub mod local;
 pub mod registry;
+pub mod s3;
+pub mod webdav;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -13,6 +15,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use local::LocalFs;
 pub use registry::{ConnectionRegistry, SessionId};
+pub use s3::{S3Config, S3Fs};
+pub use webdav::{WebDavAuth, WebDavConfig, WebDavFs};
 
 /// Boxed async reader returned by `FileSystem::open_read`.
 pub type BoxAsyncRead = Pin<Box<dyn AsyncRead + Send + Unpin>>;
