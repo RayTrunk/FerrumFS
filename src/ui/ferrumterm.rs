@@ -614,7 +614,15 @@ fn view_ferrumterm_inner<'a>(
 
     let _ = theme::hairline;
 
-    container(column![header_bar, divider, screen].height(root_height))
+    let body: Element<'a, FerrumTermMessage> = if is_standalone {
+        screen.into()
+    } else {
+        column![header_bar, divider, screen]
+            .height(root_height)
+            .into()
+    };
+
+    container(body)
         .width(Length::Fill)
         .height(root_height)
         .style(move |_| container::Style {
