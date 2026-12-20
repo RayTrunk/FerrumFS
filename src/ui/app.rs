@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, stack, text, text_input,
 };
-use iced::{Alignment, Element, Font, Length, Subscription, Task, Theme, keyboard, time};
+use iced::{
+    Alignment, Element, Font, Length, Size, Subscription, Task, Theme, keyboard, time, window,
+};
 use tokio::sync::{Mutex as TokioMutex, broadcast, mpsc, oneshot};
 
 use super::drawer::{self, ConflictDialogMessage, ConflictDialogState, DrawerMessage};
@@ -177,6 +179,10 @@ pub enum Message {
     ToggleBookmarks,
     BookmarksLoaded(Vec<Bookmark>),
     ConnectBookmark(uuid::Uuid),
+    // Window lifecycle
+    WindowOpened(window::Id),
+    TermWindowOpened(window::Id),
+    WindowEvent(window::Id, window::Event),
     // Periodic transfer & conflict polling
     PollTick,
     PollSnapshot {
@@ -206,6 +212,9 @@ pub struct FerrumApp {
     transfer_jobs: Vec<TransferSnapshot>,
     pending_conflicts: HashMap<TransferId, oneshot::Sender<ConflictDecision>>,
     active_conflict: Option<(TransferId, ConflictDialogState)>,
+    main_window: Option<window::Id>,
+    term_window: Option<window::Id>,
+    focused_window: Option<window::Id>,
     ferrumterm: Option<FerrumTerm>,
     ferrumterm_target: Option<TerminalTarget>,
     modal: ActiveModal,
@@ -270,6 +279,9 @@ impl Message {
             Message::BookmarksLoaded(v) => Message::BookmarksLoaded(v.clone()),
             Message::ConnectBookmark(v) => Message::ConnectBookmark(*v),
             Message::PollTick | Message::PollSnapshot { .. } => Message::PollTick,
+            Message::WindowOpened(id) => Message::WindowOpened(*id),
+            Message::TermWindowOpened(id) => Message::TermWindowOpened(*id),
+            Message::WindowEvent(id, ev) => Message::WindowEvent(*id, ev.clone()),
             Message::DismissStatus => Message::DismissStatus,
         }
     }
@@ -348,6 +360,9 @@ impl FerrumApp {
             transfer_jobs: Vec::new(),
             pending_conflicts: HashMap::new(),
             active_conflict: None,
+            main_window: None,
+            term_window: None,
+            focused_window: None,
             ferrumterm: None,
             ferrumterm_target: None,
             modal: ActiveModal::None,
@@ -356,15 +371,30 @@ impl FerrumApp {
             _watchdog: watchdog,
         };
 
+        let (main_id, open_main) = window::open(window::Settings {
+            size: Size::new(1240.0, 780.0),
+            min_size: Some(Size::new(900.0, 560.0)),
+            ..Default::default()
+        });
+
         let init_task = Task::batch([
+            open_main.map(Message::WindowOpened),
             app.load_dir_task(PaneId::Left, start_dir.clone()),
             app.load_dir_task(PaneId::Right, start_dir),
         ]);
+        let mut app = app;
+        app.main_window = Some(main_id);
+        app.focused_window = Some(main_id);
 
         (app, init_task)
     }
 
-    pub fn title(&self) -> String {
+    pub fn title(&self, window_id: window::Id) -> String {
+        if self.term_window == Some(window_id)
+            && let Some(ref term) = self.ferrumterm
+        {
+            return term.snapshot.title.clone();
+        }
         let vault_state = if self.vault_unlocked {
             "Vault offen"
         } else {
@@ -373,7 +403,7 @@ impl FerrumApp {
         format!("FerrumFS — Dual-Pane File Manager ({vault_state})")
     }
 
-    pub fn theme(&self) -> Theme {
+    pub fn theme(&self, _window_id: window::Id) -> Theme {
         self.palette().to_iced_theme()
     }
 
@@ -420,7 +450,8 @@ impl FerrumApp {
         let keys =
             keyboard::on_key_press(|key, modifiers| Some(Message::KeyPressed(key, modifiers)));
         let tick = time::every(Duration::from_millis(250)).map(|_| Message::PollTick);
-        Subscription::batch([keys, tick])
+        let wins = window::events().map(|(id, ev)| Message::WindowEvent(id, ev));
+        Subscription::batch([keys, tick, wins])
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
@@ -443,28 +474,22 @@ impl FerrumApp {
                 Task::none()
             }
             Message::KeyPressed(key, mods) => {
-                // Escape closes active modal or blurs FerrumTerm
-                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
-                    if !matches!(self.modal, ActiveModal::None) {
-                        self.modal = ActiveModal::None;
-                        return Task::none();
+                // When FerrumTerm window is focused, send all keystrokes straight to its PTY
+                if self.term_window.is_some() && self.focused_window == self.term_window {
+                    if let Some(ref term) = self.ferrumterm {
+                        let _ = term.handle_key(&key, mods);
                     }
-                    if let Some(ref mut term) = self.ferrumterm
-                        && term.focused
-                    {
-                        term.focused = false;
-                        return Task::none();
-                    }
+                    return Task::none();
+                }
+                // Escape closes active modal
+                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape))
+                    && !matches!(self.modal, ActiveModal::None)
+                {
+                    self.modal = ActiveModal::None;
+                    return Task::none();
                 }
                 // Don't hijack shortcuts while typing inside a modal
                 if !matches!(self.modal, ActiveModal::None) {
-                    return Task::none();
-                }
-                // Forward keys directly to embedded FerrumTerm when focused
-                if let Some(ref term) = self.ferrumterm
-                    && term.focused
-                    && term.handle_key(&key, mods)
-                {
                     return Task::none();
                 }
                 let Some(action) = keymap::resolve_shortcut(self.keymap, &key, mods) else {
@@ -813,6 +838,41 @@ impl FerrumApp {
                 };
                 self.connect_bookmark(bm)
             }
+            Message::WindowOpened(id) => {
+                self.main_window = Some(id);
+                Task::none()
+            }
+            Message::TermWindowOpened(id) => {
+                self.term_window = Some(id);
+                self.focused_window = Some(id);
+                Task::none()
+            }
+            Message::WindowEvent(id, ev) => match ev {
+                window::Event::Focused => {
+                    self.focused_window = Some(id);
+                    if let Some(ref mut term) = self.ferrumterm {
+                        term.focused = self.term_window == Some(id);
+                    }
+                    Task::none()
+                }
+                window::Event::Closed => {
+                    if self.term_window == Some(id) {
+                        self.term_window = None;
+                        self.ferrumterm = None;
+                        self.ferrumterm_target = None;
+                        if self.focused_window == Some(id) {
+                            self.focused_window = self.main_window;
+                        }
+                        Task::none()
+                    } else if self.main_window == Some(id) {
+                        self.ferrumterm = None;
+                        iced::exit()
+                    } else {
+                        Task::none()
+                    }
+                }
+                _ => Task::none(),
+            },
             Message::PollTick => {
                 let q = self.transfers.clone();
                 let vev = self.vault_events.clone();
@@ -1087,7 +1147,18 @@ impl FerrumApp {
                     Ok(term) => {
                         self.ferrumterm_target = Some(target);
                         self.ferrumterm = Some(term);
-                        self.status_toast = Some("FerrumTerm geöffnet".into());
+                        self.status_toast = Some("FerrumTerm im eigenen Fenster geöffnet".into());
+                        if let Some(existing_id) = self.term_window {
+                            return window::gain_focus(existing_id);
+                        }
+                        let (term_id, open_task) = window::open(window::Settings {
+                            size: Size::new(920.0, 560.0),
+                            min_size: Some(Size::new(560.0, 320.0)),
+                            ..Default::default()
+                        });
+                        self.term_window = Some(term_id);
+                        self.focused_window = Some(term_id);
+                        return open_task.map(Message::TermWindowOpened);
                     }
                     Err(e) => self.status_toast = Some(e),
                 }
@@ -1147,8 +1218,14 @@ impl FerrumApp {
                 }
             }
             FerrumTermMessage::Close => {
+                let close_task = self
+                    .term_window
+                    .take()
+                    .map(window::close)
+                    .unwrap_or_else(Task::none);
                 self.ferrumterm = None;
                 self.ferrumterm_target = None;
+                return close_task;
             }
         }
         Task::none()
@@ -1440,8 +1517,18 @@ impl FerrumApp {
         Task::none()
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, window_id: window::Id) -> Element<'_, Message> {
         let p = self.palette();
+
+        if self.term_window == Some(window_id)
+            && let Some(ref term) = self.ferrumterm
+        {
+            return container(ferrumterm::view_ferrumterm_window(term, p).map(Message::Term))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| theme::window_bg(p))
+                .into();
+        }
 
         // Top toolbar
         let theme_icon = if p.is_dark {
@@ -1642,29 +1729,13 @@ impl FerrumApp {
                 .into()
         };
 
-        let term_section: Element<'_, Message> = if let Some(ref term) = self.ferrumterm {
-            container(ferrumterm::view_ferrumterm(term, p).map(Message::Term))
-                .padding([0, 12])
-                .width(Length::Fill)
-                .into()
-        } else {
-            Space::with_height(0).into()
-        };
-
         let drawer_view =
             drawer::view_drawer(self.drawer_expanded, &self.transfer_jobs, p).map(Message::Drawer);
 
         let base = container(
-            column![
-                toolbar,
-                divider,
-                action_bar,
-                workspace,
-                term_section,
-                drawer_view
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill),
+            column![toolbar, divider, action_bar, workspace, drawer_view]
+                .width(Length::Fill)
+                .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)

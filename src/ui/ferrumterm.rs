@@ -341,6 +341,22 @@ pub fn view_ferrumterm<'a>(
     term: &'a FerrumTerm,
     palette: FerrumPalette,
 ) -> Element<'a, FerrumTermMessage> {
+    view_ferrumterm_inner(term, palette, Some(210.0))
+}
+
+/// Render **FerrumTerm** filling its own dedicated native OS window.
+pub fn view_ferrumterm_window<'a>(
+    term: &'a FerrumTerm,
+    palette: FerrumPalette,
+) -> Element<'a, FerrumTermMessage> {
+    view_ferrumterm_inner(term, palette, None)
+}
+
+fn view_ferrumterm_inner<'a>(
+    term: &'a FerrumTerm,
+    palette: FerrumPalette,
+    fixed_height: Option<f32>,
+) -> Element<'a, FerrumTermMessage> {
     let term_bg = Color::from_rgb(0.078, 0.086, 0.106); // #14161A crisp dark console surface
     let term_fg = Color::from_rgb(0.898, 0.914, 0.941); // #E5E9F0
     let focus_border = if term.focused {
@@ -400,17 +416,28 @@ pub fn view_ferrumterm<'a>(
         content = content.push(text(display).size(12).font(Font::MONOSPACE).color(term_fg));
     }
 
+    let scroll_height = match fixed_height {
+        Some(h) => Length::Fixed(h),
+        None => Length::Fill,
+    };
+
     let screen = button(
-        container(scrollable(content).height(Length::Fixed(210.0)))
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(term_bg)),
-                text_color: Some(term_fg),
-                ..Default::default()
-            }),
+        container(
+            scrollable(content)
+                .width(Length::Fill)
+                .height(scroll_height),
+        )
+        .width(Length::Fill)
+        .height(scroll_height)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(term_bg)),
+            text_color: Some(term_fg),
+            ..Default::default()
+        }),
     )
     .padding(0)
     .width(Length::Fill)
+    .height(scroll_height)
     .style(|_, _| button::Style {
         background: None,
         ..Default::default()
@@ -421,14 +448,28 @@ pub fn view_ferrumterm<'a>(
         .width(Length::Fill)
         .style(move |_| theme::hairline(palette));
 
-    container(column![header, divider, screen])
+    let root_height = match fixed_height {
+        Some(_) => Length::Shrink,
+        None => Length::Fill,
+    };
+
+    container(column![header, divider, screen].height(root_height))
         .width(Length::Fill)
+        .height(root_height)
         .style(move |_| container::Style {
             background: Some(Background::Color(palette.bg_header)),
             border: Border {
-                color: focus_border,
-                width: 1.0,
-                radius: 6.0.into(),
+                color: if fixed_height.is_some() {
+                    focus_border
+                } else {
+                    palette.border
+                },
+                width: if fixed_height.is_some() { 1.0 } else { 0.0 },
+                radius: if fixed_height.is_some() {
+                    6.0.into()
+                } else {
+                    0.0.into()
+                },
             },
             text_color: Some(palette.text_primary),
             ..Default::default()
