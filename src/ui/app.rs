@@ -70,6 +70,14 @@ pub enum ActiveModal {
     },
     Settings,
     About,
+    ContextMenu {
+        pane: PaneId,
+        index: usize,
+        name: String,
+        path: String,
+        is_dir: bool,
+        is_local: bool,
+    },
 }
 
 impl std::fmt::Debug for ActiveModal {
@@ -113,6 +121,9 @@ impl std::fmt::Debug for ActiveModal {
                 .finish(),
             ActiveModal::Settings => f.write_str("Settings"),
             ActiveModal::About => f.write_str("About"),
+            ActiveModal::ContextMenu { name, .. } => {
+                f.debug_struct("ContextMenu").field("name", name).finish()
+            }
         }
     }
 }
@@ -189,6 +200,7 @@ pub enum Message {
     KeyPressed(keyboard::Key, keyboard::Modifiers),
     ToggleTheme,
     ToggleKeymap,
+    ToggleZebraRows,
     SetLanguage(Language),
     CopySelection,
     MoveSelection,
@@ -232,6 +244,11 @@ pub enum Message {
     ToggleBookmarks,
     BookmarksLoaded(Vec<Bookmark>),
     ConnectBookmark(uuid::Uuid),
+    // Context menu actions
+    ContextOpen,
+    ContextOpenWith,
+    ContextReveal,
+    ContextCopyPath,
     // Updater
     UpdateRepoChanged(String),
     CheckForUpdates,
@@ -274,6 +291,7 @@ pub struct FerrumApp {
     theme_mode: ThemeMode,
     system_dark: bool,
     keymap: KeymapProfile,
+    zebra_rows: bool,
     lang: Language,
     drawer_expanded: bool,
     show_bookmarks: bool,
@@ -356,6 +374,7 @@ impl FerrumApp {
             theme_mode: ThemeMode::Auto,
             system_dark: false,
             keymap: KeymapProfile::Commander,
+            zebra_rows: false,
             lang: Language::default(),
             drawer_expanded: false,
             show_bookmarks: false,
@@ -447,6 +466,10 @@ impl FerrumApp {
             Message::ToggleKeymap => {
                 self.keymap = self.keymap.toggle();
                 self.status_toast = Some(format!("Keymap: {}", self.keymap.label()));
+                Task::none()
+            }
+            Message::ToggleZebraRows => {
+                self.zebra_rows = !self.zebra_rows;
                 Task::none()
             }
             Message::SetLanguage(lang) => {
@@ -831,6 +854,10 @@ impl FerrumApp {
                 };
                 self.connect_bookmark(bm)
             }
+            Message::ContextOpen => self.handle_context_action(ContextOp::Open),
+            Message::ContextOpenWith => self.handle_context_action(ContextOp::OpenWith),
+            Message::ContextReveal => self.handle_context_action(ContextOp::Reveal),
+            Message::ContextCopyPath => self.handle_context_action(ContextOp::CopyPath),
             Message::UpdateRepoChanged(v) => {
                 self.update_repo = v;
                 Task::none()
@@ -1079,6 +1106,78 @@ impl FerrumApp {
         }
     }
 
+    fn handle_context_action(&mut self, op: ContextOp) -> Task<Message> {
+        let ActiveModal::ContextMenu {
+            pane,
+            index,
+            path,
+            is_dir,
+            is_local,
+            ..
+        } = std::mem::replace(&mut self.modal, ActiveModal::None)
+        else {
+            return Task::none();
+        };
+
+        match op {
+            ContextOp::CopyPath => {
+                self.status_toast = Some(
+                    self.lang
+                        .t("Path copied to clipboard", "Pfad in Zwischenablage kopiert")
+                        .into(),
+                );
+                return iced::clipboard::write(path);
+            }
+            ContextOp::Open => {
+                if is_dir {
+                    let target = self.pane(pane).entries.get(index).map(|e| e.path.clone());
+                    if let Some(dir) = target {
+                        self.pane_mut(pane).loading = true;
+                        return self.load_dir_task(pane, dir);
+                    }
+                } else if is_local {
+                    match open_with_default_app(&path) {
+                        Ok(()) => {
+                            self.status_toast = Some(self.lang.t("Opened", "Geöffnet").into());
+                        }
+                        Err(e) => self.status_toast = Some(e),
+                    }
+                } else {
+                    self.status_toast = Some(
+                        self.lang
+                            .t(
+                                "Copy remote file locally first to open",
+                                "Remote-Datei zum Öffnen zuerst lokal kopieren",
+                            )
+                            .into(),
+                    );
+                }
+            }
+            ContextOp::OpenWith => {
+                if is_local {
+                    if let Err(e) = open_with_chooser(&path) {
+                        self.status_toast = Some(e);
+                    }
+                } else {
+                    self.status_toast = Some(
+                        self.lang
+                            .t(
+                                "Open With is available for local files",
+                                "Öffnen mit ist für lokale Dateien verfügbar",
+                            )
+                            .into(),
+                    );
+                }
+            }
+            ContextOp::Reveal => {
+                if is_local && let Err(e) = reveal_in_file_manager(&path) {
+                    self.status_toast = Some(e);
+                }
+            }
+        }
+        Task::none()
+    }
+
     fn handle_pane_message(&mut self, pm: PaneMessage) -> Task<Message> {
         match pm {
             PaneMessage::Focus(id) => {
@@ -1148,6 +1247,33 @@ impl FerrumApp {
                 pane.selected.insert(idx);
                 Task::none()
             }
+            PaneMessage::EntryRightClicked(id, idx) => {
+                self.active_pane = id;
+                let info = {
+                    let pane = self.pane_mut(id);
+                    pane.selected.clear();
+                    pane.selected.insert(idx);
+                    pane.entries.get(idx).map(|e| {
+                        (
+                            e.name.clone(),
+                            e.path.as_str().to_string(),
+                            e.is_dir(),
+                            e.path.is_local(),
+                        )
+                    })
+                };
+                if let Some((name, path, is_dir, is_local)) = info {
+                    self.modal = ActiveModal::ContextMenu {
+                        pane: id,
+                        index: idx,
+                        name,
+                        path,
+                        is_dir,
+                        is_local,
+                    };
+                }
+                Task::none()
+            }
             PaneMessage::OpenTerminal(id) => {
                 let pane = self.pane(id);
                 let target = if let Some(ref host) = pane.label.host
@@ -1179,6 +1305,9 @@ impl FerrumApp {
                 Task::none()
             }
             PaneMessage::DeleteSelected(id) => {
+                if matches!(self.modal, ActiveModal::ContextMenu { .. }) {
+                    self.modal = ActiveModal::None;
+                }
                 let items = self.pane(id).selected_entries();
                 if items.is_empty() {
                     return Task::none();
@@ -1273,6 +1402,9 @@ impl FerrumApp {
     }
 
     fn enqueue_transfer(&mut self, is_move: bool) -> Task<Message> {
+        if matches!(self.modal, ActiveModal::ContextMenu { .. }) {
+            self.modal = ActiveModal::None;
+        }
         let src_id = self.active_pane;
         let dst_id = src_id.other();
         let selected = self.pane(src_id).selected_entries();
@@ -1650,10 +1782,22 @@ impl FerrumApp {
             .style(move |_| theme::hairline(p));
 
         let panes_row = row![
-            panes::view_pane(&self.left, self.active_pane == PaneId::Left, p, self.lang)
-                .map(Message::Pane),
-            panes::view_pane(&self.right, self.active_pane == PaneId::Right, p, self.lang)
-                .map(Message::Pane),
+            panes::view_pane(
+                &self.left,
+                self.active_pane == PaneId::Left,
+                p,
+                self.lang,
+                self.zebra_rows,
+            )
+            .map(Message::Pane),
+            panes::view_pane(
+                &self.right,
+                self.active_pane == PaneId::Right,
+                p,
+                self.lang,
+                self.zebra_rows,
+            )
+            .map(Message::Pane),
         ]
         .spacing(10)
         .width(Length::Fill)
@@ -2087,6 +2231,25 @@ impl FerrumApp {
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
+                        row![
+                            text(self.lang.t("Zebra stripes:", "Zebrastreifen:"))
+                                .size(12)
+                                .color(p.text_secondary)
+                                .width(Length::Fixed(130.0)),
+                            button(
+                                text(if self.zebra_rows {
+                                    self.lang.t("On", "An")
+                                } else {
+                                    self.lang.t("Off", "Aus")
+                                })
+                                .size(11),
+                            )
+                            .padding([4, 10])
+                            .style(theme::ghost_button(p, self.zebra_rows))
+                            .on_press(Message::ToggleZebraRows),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
                         column![
                             text(format!(
                                 "Terminal-Backend: {}",
@@ -2226,8 +2389,196 @@ impl FerrumApp {
                 .style(move |_| theme::modal_card(p));
                 stack![base, backdrop(card)].into()
             }
+            ActiveModal::ContextMenu {
+                pane,
+                name,
+                is_dir,
+                is_local,
+                ..
+            } => {
+                let mut menu = column![
+                    text(name).size(13).color(p.text_primary),
+                    container(Space::with_height(Length::Fixed(1.0)))
+                        .width(Length::Fill)
+                        .style(move |_| theme::hairline(p)),
+                ]
+                .spacing(4);
+
+                if *is_dir || *is_local {
+                    menu = menu.push(
+                        button(text(self.lang.t("Open", "Öffnen")).size(12))
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(theme::ghost_button(p, false))
+                            .on_press(Message::ContextOpen),
+                    );
+                }
+                if *is_local && !*is_dir {
+                    menu = menu.push(
+                        button(text(self.lang.t("Open with…", "Öffnen mit…")).size(12))
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(theme::ghost_button(p, false))
+                            .on_press(Message::ContextOpenWith),
+                    );
+                }
+                if *is_local {
+                    menu = menu.push(
+                        button(
+                            text(self.lang.t("Reveal in Explorer", "Im Explorer anzeigen"))
+                                .size(12),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(theme::ghost_button(p, false))
+                        .on_press(Message::ContextReveal),
+                    );
+                }
+                menu = menu
+                    .push(
+                        button(text(self.lang.t("Copy path", "Pfad kopieren")).size(12))
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(theme::ghost_button(p, false))
+                            .on_press(Message::ContextCopyPath),
+                    )
+                    .push(
+                        container(Space::with_height(Length::Fixed(1.0)))
+                            .width(Length::Fill)
+                            .style(move |_| theme::hairline(p)),
+                    )
+                    .push(
+                        button(
+                            text(
+                                self.lang
+                                    .t("Copy to other pane (F5)", "In anderen Pane kopieren (F5)"),
+                            )
+                            .size(12),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(theme::ghost_button(p, false))
+                        .on_press(Message::CopySelection),
+                    )
+                    .push(
+                        button(
+                            text(self.lang.t(
+                                "Move to other pane (F6)",
+                                "In anderen Pane verschieben (F6)",
+                            ))
+                            .size(12),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(theme::ghost_button(p, false))
+                        .on_press(Message::MoveSelection),
+                    )
+                    .push(
+                        button(
+                            text(self.lang.t("Delete (F8)", "Löschen (F8)"))
+                                .size(12)
+                                .color(p.danger),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(theme::ghost_button(p, false))
+                        .on_press(Message::Pane(PaneMessage::DeleteSelected(*pane))),
+                    )
+                    .push(
+                        button(
+                            text(self.lang.t("Cancel", "Abbrechen"))
+                                .size(11)
+                                .color(p.text_muted),
+                        )
+                        .width(Length::Fill)
+                        .padding([5, 10])
+                        .style(theme::ghost_button(p, false))
+                        .on_press(Message::CloseModal),
+                    );
+
+                let card = container(menu)
+                    .padding(12)
+                    .width(Length::Fixed(270.0))
+                    .style(move |_| theme::modal_card(p));
+                stack![base, backdrop(card)].into()
+            }
         }
     }
+}
+
+enum ContextOp {
+    Open,
+    OpenWith,
+    Reveal,
+    CopyPath,
+}
+
+#[cfg(windows)]
+fn open_with_default_app(path: &str) -> Result<(), String> {
+    std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", path])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open file: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn open_with_default_app(path: &str) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open file: {e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_with_default_app(path: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open file: {e}"))
+}
+
+#[cfg(windows)]
+fn open_with_chooser(path: &str) -> Result<(), String> {
+    std::process::Command::new("rundll32.exe")
+        .args(["shell32.dll,OpenAs_RunDLL", path])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open app chooser: {e}"))
+}
+
+#[cfg(not(windows))]
+fn open_with_chooser(path: &str) -> Result<(), String> {
+    open_with_default_app(path)
+}
+
+#[cfg(windows)]
+fn reveal_in_file_manager(path: &str) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(format!("/select,{path}"))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to reveal file: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_in_file_manager(path: &str) -> Result<(), String> {
+    std::process::Command::new("open")
+        .args(["-R", path])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to reveal file: {e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reveal_in_file_manager(path: &str) -> Result<(), String> {
+    let parent = std::path::Path::new(path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    open_with_default_app(&parent)
 }
 
 fn backdrop<'a>(card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

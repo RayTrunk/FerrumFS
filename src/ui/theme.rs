@@ -48,6 +48,7 @@ pub struct FerrumPalette {
     pub is_dark: bool,
     pub bg_window: Color,
     pub bg_surface: Color,
+    pub row_alt: Color,
     pub bg_header: Color,
     pub bg_hover: Color,
     pub bg_selected: Color,
@@ -56,6 +57,9 @@ pub struct FerrumPalette {
     pub text_primary: Color,
     pub text_secondary: Color,
     pub text_muted: Color,
+    pub folder_icon: Color,
+    pub folder_text: Color,
+    pub file_icon: Color,
     pub accent: Color,
     pub accent_soft: Color,
     pub accent_text: Color,
@@ -70,6 +74,7 @@ impl FerrumPalette {
         is_dark: false,
         bg_window: Color::from_rgb(0.953, 0.957, 0.965), // #F3F4F6
         bg_surface: Color::from_rgb(1.0, 1.0, 1.0),      // #FFFFFF
+        row_alt: Color::from_rgb(0.969, 0.976, 0.984),   // #F7F9FB subtle zebra
         bg_header: Color::from_rgb(0.976, 0.980, 0.984), // #F9FAFB
         bg_hover: Color::from_rgb(0.941, 0.953, 0.969),  // #F0F3F7
         bg_selected: Color::from_rgb(0.231, 0.431, 0.612), // #3B6E9C Ferrum-Blau
@@ -78,6 +83,9 @@ impl FerrumPalette {
         text_primary: Color::from_rgb(0.114, 0.125, 0.145), // #1D2025
         text_secondary: Color::from_rgb(0.369, 0.400, 0.447), // #5E6672
         text_muted: Color::from_rgb(0.541, 0.569, 0.616), // #8A919D
+        folder_icon: Color::from_rgb(0.114, 0.373, 0.655), // #1D5FA7 distinct Ferrum-Blue
+        folder_text: Color::from_rgb(0.063, 0.231, 0.420), // #103B6B crisp ink-blue
+        file_icon: Color::from_rgb(0.451, 0.486, 0.541), // #737C8A neutral slate
         accent: Color::from_rgb(0.231, 0.431, 0.612), // #3B6E9C Ferrum-Blau
         accent_soft: Color::from_rgb(0.906, 0.941, 0.973), // #E7F0F8
         accent_text: Color::WHITE,
@@ -91,6 +99,7 @@ impl FerrumPalette {
         is_dark: true,
         bg_window: Color::from_rgb(0.102, 0.110, 0.125), // #1A1C20
         bg_surface: Color::from_rgb(0.133, 0.145, 0.165), // #22252A
+        row_alt: Color::from_rgb(0.153, 0.165, 0.188),   // #272A30 subtle zebra
         bg_header: Color::from_rgb(0.118, 0.129, 0.149), // #1E2126
         bg_hover: Color::from_rgb(0.173, 0.188, 0.216),  // #2C3037
         bg_selected: Color::from_rgb(0.251, 0.471, 0.675), // #4078AC Ferrum-Blau
@@ -99,6 +108,9 @@ impl FerrumPalette {
         text_primary: Color::from_rgb(0.925, 0.933, 0.949), // #ECEEF2
         text_secondary: Color::from_rgb(0.659, 0.686, 0.729), // #A8AFBA
         text_muted: Color::from_rgb(0.478, 0.506, 0.553), // #7A818D
+        folder_icon: Color::from_rgb(0.420, 0.659, 0.898), // #6BA8E5 sky steel-blue
+        folder_text: Color::from_rgb(0.812, 0.894, 0.980), // #CFE4FA soft ice-blue
+        file_icon: Color::from_rgb(0.541, 0.580, 0.639), // #8A94A3 muted slate
         accent: Color::from_rgb(0.357, 0.580, 0.784), // #5B94C8 Ferrum-Blau
         accent_soft: Color::from_rgb(0.145, 0.220, 0.294), // #25384B
         accent_text: Color::WHITE,
@@ -260,6 +272,7 @@ pub fn row_button(
     p: FerrumPalette,
     selected: bool,
     pane_active: bool,
+    striped: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = if selected {
@@ -271,6 +284,7 @@ pub fn row_button(
         } else {
             match status {
                 button::Status::Hovered => p.bg_hover,
+                _ if striped => p.row_alt,
                 _ => Color::TRANSPARENT,
             }
         };

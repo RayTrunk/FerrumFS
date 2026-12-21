@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
-use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
+use iced::widget::{
+    Space, button, column, container, mouse_area, row, scrollable, text, text_input,
+};
 use iced::{Alignment, Element, Font, Length};
 
 use super::i18n::Language;
@@ -114,6 +116,7 @@ pub enum PaneMessage {
     PathInputChanged(PaneId, String),
     PathInputSubmit(PaneId),
     EntryClicked(PaneId, usize),
+    EntryRightClicked(PaneId, usize),
     OpenTerminal(PaneId),
     PromptNewFolder(PaneId),
     DeleteSelected(PaneId),
@@ -159,6 +162,7 @@ pub fn view_pane<'a>(
     active: bool,
     palette: FerrumPalette,
     lang: Language,
+    zebra_rows: bool,
 ) -> Element<'a, PaneMessage> {
     let id = pane.id;
 
@@ -308,6 +312,8 @@ pub fn view_pane<'a>(
             let is_selected = pane.selected.contains(&idx);
             let text_color = if is_selected && active {
                 palette.accent_text
+            } else if entry.is_dir() {
+                palette.folder_text
             } else {
                 palette.text_primary
             };
@@ -319,9 +325,9 @@ pub fn view_pane<'a>(
             let icon_color = if is_selected && active {
                 palette.accent_text
             } else if entry.is_dir() {
-                palette.accent
+                palette.folder_icon
             } else {
-                palette.text_secondary
+                palette.file_icon
             };
 
             let icon = if entry.is_dir() {
@@ -357,13 +363,19 @@ pub fn view_pane<'a>(
             .spacing(8)
             .align_y(Alignment::Center);
 
-            items = items.push(
-                button(line)
-                    .width(Length::Fill)
-                    .padding([5, 6])
-                    .style(theme::row_button(palette, is_selected, active))
-                    .on_press(PaneMessage::EntryClicked(id, idx)),
-            );
+            let row_btn = button(line)
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(theme::row_button(
+                    palette,
+                    is_selected,
+                    active,
+                    zebra_rows && idx % 2 == 1,
+                ))
+                .on_press(PaneMessage::EntryClicked(id, idx));
+
+            items = items
+                .push(mouse_area(row_btn).on_right_press(PaneMessage::EntryRightClicked(id, idx)));
         }
         scrollable(items)
             .width(Length::Fill)

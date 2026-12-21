@@ -2,7 +2,7 @@
 ; Build with: ISCC.exe installer\FerrumFS.iss
 
 #define MyAppName "FerrumFS"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "R.Trunk"
 #define MyAppURL "https://github.com/RayTrunk/FerrumFS"
 #define MyAppExeName "ferrumfs.exe"

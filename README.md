@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RayTrunk/FerrumFS/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.0.0-3B6E9C.svg" /></a>
+  <a href="https://github.com/RayTrunk/FerrumFS/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.0.2-3B6E9C.svg" /></a>
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg" />
   <img alt="Rust 2024" src="https://img.shields.io/badge/rust-2024-orange.svg" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" />
@@ -95,4 +95,4 @@ cargo build --release
 
 ## License
 
-**FerrumFS V.1.0.0** © 2026 **R.Trunk** — released under the [MIT License](LICENSE).
+**FerrumFS V.1.0.2** © 2026 **R.Trunk** — released under the [MIT License](LICENSE).
