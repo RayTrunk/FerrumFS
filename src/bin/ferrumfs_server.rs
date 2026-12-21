@@ -3,6 +3,7 @@ use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use async_trait::async_trait;
 use chrono::Local;
 use libunftp::ServerBuilder;
 use libunftp::auth::{AuthenticationError, Authenticator, Credentials, UserDetail};
+use libunftp::notification::{EventMeta, PresenceEvent, PresenceListener};
 use libunftp::options::{PassiveHost, Shutdown};
 use libunftp::storage::{
     Error as StorageError, ErrorKind, Fileinfo, Result as StorageResult, StorageBackend,
@@ -84,6 +86,10 @@ pub struct ServerConfig {
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default)]
+    pub max_clients: Option<usize>,
+    #[serde(default)]
+    pub allowed_ips: Vec<String>,
+    #[serde(default)]
     pub passive_ports: PassivePorts,
     pub passive_host: Option<String>,
     pub tls: Option<TlsConfig>,
@@ -120,6 +126,12 @@ impl ServerConfig {
         }
         if self.idle_timeout_secs == 0 {
             return Err("idle_timeout_secs must be greater than 0".into());
+        }
+        if matches!(self.max_clients, Some(0)) {
+            return Err("max_clients must be greater than 0 when specified".into());
+        }
+        for rule in &self.allowed_ips {
+            parse_ip_rule(rule)?;
         }
         if self.passive_ports.min == 0 || self.passive_ports.max <= self.passive_ports.min {
             return Err(format!(
@@ -270,18 +282,141 @@ impl LoginRateLimiter {
     }
 }
 
+/// Exact IP or CIDR prefix rule for `allowed_ips`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IpRule {
+    V4 { net: u32, mask: u32 },
+    V6 { net: u128, mask: u128 },
+}
+
+impl IpRule {
+    fn matches(&self, ip: IpAddr) -> bool {
+        match (*self, ip) {
+            (IpRule::V4 { net, mask }, IpAddr::V4(v4)) => (u32::from(v4) & mask) == net,
+            (IpRule::V6 { net, mask }, IpAddr::V6(v6)) => (u128::from(v6) & mask) == net,
+            _ => false,
+        }
+    }
+}
+
+fn parse_ip_rule(raw: &str) -> Result<IpRule, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("allowed_ips entry must not be empty".into());
+    }
+    let (ip_part, prefix_part) = match s.split_once('/') {
+        Some((a, b)) => (a, Some(b)),
+        None => (s, None),
+    };
+    let ip: IpAddr = ip_part
+        .parse()
+        .map_err(|_| format!("Invalid IP/CIDR entry in allowed_ips: '{s}'"))?;
+    match ip {
+        IpAddr::V4(v4) => {
+            let prefix: u8 = match prefix_part {
+                Some(p) => p
+                    .parse()
+                    .map_err(|_| format!("Invalid IPv4 prefix length in '{s}'"))?,
+                None => 32,
+            };
+            if prefix > 32 {
+                return Err(format!("IPv4 prefix length out of range in '{s}'"));
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            Ok(IpRule::V4 {
+                net: u32::from(v4) & mask,
+                mask,
+            })
+        }
+        IpAddr::V6(v6) => {
+            let prefix: u8 = match prefix_part {
+                Some(p) => p
+                    .parse()
+                    .map_err(|_| format!("Invalid IPv6 prefix length in '{s}'"))?,
+                None => 128,
+            };
+            if prefix > 128 {
+                return Err(format!("IPv6 prefix length out of range in '{s}'"));
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            Ok(IpRule::V6 {
+                net: u128::from(v6) & mask,
+                mask,
+            })
+        }
+    }
+}
+
+/// Tracks active logged-in client sessions via `PresenceListener`.
+#[derive(Debug, Clone)]
+struct ClientCounter {
+    active: Arc<AtomicUsize>,
+}
+
+impl ClientCounter {
+    fn new() -> Self {
+        Self {
+            active: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn current(&self) -> usize {
+        self.active.load(Ordering::Relaxed)
+    }
+}
+
+#[async_trait]
+impl PresenceListener for ClientCounter {
+    async fn receive_presence_event(&self, event: PresenceEvent, meta: EventMeta) {
+        match event {
+            PresenceEvent::LoggedIn => {
+                let n = self.active.fetch_add(1, Ordering::Relaxed) + 1;
+                audit_log("SESSION_OPEN", format!("user={} active={n}", meta.username));
+            }
+            PresenceEvent::LoggedOut => {
+                let _ = self
+                    .active
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                        Some(v.saturating_sub(1))
+                    });
+                audit_log(
+                    "SESSION_CLOSE",
+                    format!("user={} active={}", meta.username, self.current()),
+                );
+            }
+        }
+    }
+}
+
 /// Argon2id-backed authenticator configured from `ferrumfs-server.toml`.
 /// Uses a dummy hash on unknown usernames to prevent timing-based user enumeration,
-/// runs Argon2id off the Tokio worker pool, and enforces per-IP brute-force lockouts.
+/// runs Argon2id off the Tokio worker pool, and enforces IP allowlist, max clients,
+/// and per-IP brute-force lockouts.
 #[derive(Debug)]
 struct ConfigAuthenticator {
     users: HashMap<String, UserEntry>,
     dummy_hash: String,
     limiter: LoginRateLimiter,
+    allowed_ips: Vec<IpRule>,
+    max_clients: Option<usize>,
+    clients: ClientCounter,
 }
 
 impl ConfigAuthenticator {
-    fn new(users: Vec<UserEntry>) -> Self {
+    fn new(
+        users: Vec<UserEntry>,
+        allowed_ips: Vec<IpRule>,
+        max_clients: Option<usize>,
+        clients: ClientCounter,
+    ) -> Self {
         let map = users.into_iter().map(|u| (u.username.clone(), u)).collect();
         let dummy_hash = hash_password("ferrumfs-dummy-timing-guard")
             .unwrap_or_else(|_| "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
@@ -289,7 +424,14 @@ impl ConfigAuthenticator {
             users: map,
             dummy_hash,
             limiter: LoginRateLimiter::new(),
+            allowed_ips,
+            max_clients,
+            clients,
         }
+    }
+
+    fn is_ip_allowed(&self, ip: IpAddr) -> bool {
+        self.allowed_ips.is_empty() || self.allowed_ips.iter().any(|r| r.matches(ip))
     }
 }
 
@@ -301,6 +443,19 @@ impl Authenticator<FerrumUser> for ConfigAuthenticator {
         creds: &Credentials,
     ) -> Result<FerrumUser, AuthenticationError> {
         let ip = creds.source_ip;
+        if !self.is_ip_allowed(ip) {
+            audit_log("AUTH_DENY_IP", format!("user={username} ip={ip}"));
+            return Err(AuthenticationError::BadPassword);
+        }
+        if let Some(max) = self.max_clients
+            && self.clients.current() >= max
+        {
+            audit_log(
+                "AUTH_LIMIT",
+                format!("user={username} ip={ip} max_clients={max}"),
+            );
+            return Err(AuthenticationError::BadPassword);
+        }
         let now = Instant::now();
         if self.limiter.is_blocked(ip, now) {
             audit_log("AUTH_BLOCKED", format!("user={username} ip={ip}"));
@@ -780,9 +935,21 @@ async fn run_cli() -> Result<(), String> {
         return Ok(());
     }
 
+    let allowed_ips: Vec<IpRule> = cfg
+        .allowed_ips
+        .iter()
+        .map(|s| parse_ip_rule(s))
+        .collect::<Result<_, _>>()?;
+    let clients = ClientCounter::new();
+
     let storage = PerUserFs::from_users(&cfg.users)?;
     let storage_clone = storage.clone();
-    let auth = Arc::new(ConfigAuthenticator::new(cfg.users.clone()));
+    let auth = Arc::new(ConfigAuthenticator::new(
+        cfg.users.clone(),
+        allowed_ips,
+        cfg.max_clients,
+        clients.clone(),
+    ));
 
     let greeting: &'static str = Box::leak(cfg.greeting.clone().into_boxed_str());
     let passive_end = cfg.passive_ports.max.saturating_add(1);
@@ -790,6 +957,7 @@ async fn run_cli() -> Result<(), String> {
         ServerBuilder::with_authenticator(Box::new(move || storage_clone.clone()), auth)
             .greeting(greeting)
             .idle_session_timeout(cfg.idle_timeout_secs)
+            .notify_presence(clients)
             .shutdown_indicator(shutdown_signal())
             .passive_ports(cfg.passive_ports.min..passive_end);
 
@@ -835,7 +1003,7 @@ mod tests {
     #[test]
     fn test_authenticator_returns_bad_password_for_unknown_user() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let auth = ConfigAuthenticator::new(vec![]);
+        let auth = ConfigAuthenticator::new(vec![], vec![], None, ClientCounter::new());
         let res = rt.block_on(auth.authenticate(
             "nonexistent",
             &Credentials {
@@ -845,6 +1013,53 @@ mod tests {
             },
         ));
         assert!(matches!(res, Err(AuthenticationError::BadPassword)));
+    }
+
+    #[test]
+    fn test_ip_allowlist_and_max_clients() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rules = vec![
+            parse_ip_rule("192.168.1.0/24").unwrap(),
+            parse_ip_rule("::1").unwrap(),
+        ];
+        assert!(rules[0].matches(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42))));
+        assert!(!rules[0].matches(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+        assert!(rules[1].matches(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)));
+        assert!(parse_ip_rule("192.168.1.0/99").is_err());
+
+        let clients = ClientCounter::new();
+        clients.active.store(1, Ordering::Relaxed);
+        let anon = UserEntry {
+            username: "anon".into(),
+            password_hash: String::new(),
+            root_dir: PathBuf::from("."),
+            readonly: true,
+            anonymous: true,
+        };
+        let auth = ConfigAuthenticator::new(vec![anon], rules, Some(1), clients);
+        // Denied by IP allowlist
+        let denied_ip = rt.block_on(auth.authenticate(
+            "anon",
+            &Credentials {
+                password: None,
+                certificate_chain: None,
+                source_ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
+            },
+        ));
+        assert!(matches!(denied_ip, Err(AuthenticationError::BadPassword)));
+        // Allowed IP, blocked by max_clients
+        let denied_limit = rt.block_on(auth.authenticate(
+            "anon",
+            &Credentials {
+                password: None,
+                certificate_chain: None,
+                source_ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)),
+            },
+        ));
+        assert!(matches!(
+            denied_limit,
+            Err(AuthenticationError::BadPassword)
+        ));
     }
 
     #[test]
