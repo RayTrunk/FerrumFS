@@ -10,7 +10,7 @@ use iced::{Alignment, Element, Font, Length};
 
 use super::i18n::Language;
 use super::icons;
-use super::theme::{self, FerrumPalette};
+use super::theme::{self, FerrumPalette, ListFontSize};
 use crate::core::vfs::{Entry, FileSystem, Protocol, SessionId, VfsPath};
 
 /// Left or right file manager pane.
@@ -163,6 +163,7 @@ pub fn view_pane<'a>(
     palette: FerrumPalette,
     lang: Language,
     zebra_rows: bool,
+    font_size: ListFontSize,
 ) -> Element<'a, PaneMessage> {
     let id = pane.id;
 
@@ -262,13 +263,13 @@ pub fn view_pane<'a>(
                 .color(palette.text_muted)
                 .width(Length::Fill),
             text(lang.t("Size", "Größe"))
-                .size(11)
+                .size(font_size.meta_px())
                 .color(palette.text_muted)
-                .width(Length::Fixed(86.0)),
+                .width(Length::Fixed(font_size.size_col_w())),
             text(lang.t("Modified", "Geändert"))
-                .size(11)
+                .size(font_size.meta_px())
                 .color(palette.text_muted)
-                .width(Length::Fixed(128.0)),
+                .width(Length::Fixed(font_size.mtime_col_w())),
         ]
         .spacing(8)
         .padding([4, 10]),
@@ -331,9 +332,9 @@ pub fn view_pane<'a>(
             };
 
             let icon = if entry.is_dir() {
-                icons::folder(14.0, icon_color)
+                icons::folder(font_size.icon_px(), icon_color)
             } else {
-                icons::file(14.0, icon_color)
+                icons::file(font_size.icon_px(), icon_color)
             };
 
             let size_str = if entry.is_dir() {
@@ -346,26 +347,26 @@ pub fn view_pane<'a>(
             let line = row![
                 icon,
                 text(&entry.name)
-                    .size(12)
+                    .size(font_size.name_px())
                     .color(text_color)
                     .width(Length::Fill),
                 text(size_str)
-                    .size(11)
+                    .size(font_size.meta_px())
                     .font(Font::MONOSPACE)
                     .color(meta_color)
-                    .width(Length::Fixed(86.0)),
+                    .width(Length::Fixed(font_size.size_col_w())),
                 text(mtime_str)
-                    .size(11)
+                    .size(font_size.meta_px())
                     .font(Font::MONOSPACE)
                     .color(meta_color)
-                    .width(Length::Fixed(128.0)),
+                    .width(Length::Fixed(font_size.mtime_col_w())),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
 
             let row_btn = button(line)
                 .width(Length::Fill)
-                .padding([5, 6])
+                .padding([font_size.row_pad_v(), 6])
                 .style(theme::row_button(
                     palette,
                     is_selected,

@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 /// Runtime-switchable UI language (`English` default, `Deutsch` optional).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Language {
     #[default]
     En,

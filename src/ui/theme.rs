@@ -1,8 +1,9 @@
 use iced::widget::{button, container, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, theme};
+use serde::{Deserialize, Serialize};
 
 /// Extensible theme registry following Apple Human Interface Guidelines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeMode {
     #[default]
     Auto,
@@ -38,6 +39,79 @@ impl ThemeMode {
             ThemeMode::Auto => "Auto",
             ThemeMode::Light => "Light",
             ThemeMode::Dark => "Dark",
+        }
+    }
+}
+
+/// Fixed font-size steps for the file list (keeps column widths aligned).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ListFontSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl ListFontSize {
+    pub const ALL: [ListFontSize; 3] = [
+        ListFontSize::Small,
+        ListFontSize::Medium,
+        ListFontSize::Large,
+    ];
+
+    pub fn name_px(self) -> f32 {
+        match self {
+            ListFontSize::Small => 11.0,
+            ListFontSize::Medium => 12.0,
+            ListFontSize::Large => 14.0,
+        }
+    }
+
+    pub fn meta_px(self) -> f32 {
+        match self {
+            ListFontSize::Small => 10.0,
+            ListFontSize::Medium => 11.0,
+            ListFontSize::Large => 12.5,
+        }
+    }
+
+    pub fn icon_px(self) -> f32 {
+        match self {
+            ListFontSize::Small => 13.0,
+            ListFontSize::Medium => 14.0,
+            ListFontSize::Large => 16.0,
+        }
+    }
+
+    pub fn size_col_w(self) -> f32 {
+        match self {
+            ListFontSize::Small => 78.0,
+            ListFontSize::Medium => 86.0,
+            ListFontSize::Large => 98.0,
+        }
+    }
+
+    pub fn mtime_col_w(self) -> f32 {
+        match self {
+            ListFontSize::Small => 118.0,
+            ListFontSize::Medium => 128.0,
+            ListFontSize::Large => 148.0,
+        }
+    }
+
+    pub fn row_pad_v(self) -> u16 {
+        match self {
+            ListFontSize::Small => 3,
+            ListFontSize::Medium => 5,
+            ListFontSize::Large => 6,
+        }
+    }
+
+    pub fn label(self, lang: super::i18n::Language) -> &'static str {
+        match self {
+            ListFontSize::Small => lang.t("Small", "Klein"),
+            ListFontSize::Medium => lang.t("Medium", "Standard"),
+            ListFontSize::Large => lang.t("Large", "Groß"),
         }
     }
 }

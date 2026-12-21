@@ -17,7 +17,53 @@ use super::icons;
 use super::keymap::{self, KeymapProfile, ShortcutAction};
 use super::panes::{self, ConnectionLabel, PaneId, PaneMessage, PaneState};
 use super::terminal::{TerminalTarget, open_terminal};
-use super::theme::{self, FerrumPalette, ThemeMode};
+use super::theme::{self, FerrumPalette, ListFontSize, ThemeMode};
+use serde::{Deserialize, Serialize};
+
+/// Persisted non-secret UI preferences stored in the user's config directory.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct UiSettings {
+    lang: Language,
+    theme_mode: ThemeMode,
+    keymap: KeymapProfile,
+    zebra_rows: bool,
+    font_size: ListFontSize,
+}
+
+impl UiSettings {
+    fn path() -> Option<PathBuf> {
+        #[cfg(windows)]
+        let base = std::env::var_os("APPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        base.map(|dir| dir.join("ferrumfs").join("settings.json"))
+    }
+
+    fn load() -> Self {
+        let Some(path) = Self::path() else {
+            return Self::default();
+        };
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
 use crate::core::import::{
     ConflictResolution, ImportItemStatus, ImportPlan, ImportWarning, commit_import,
     parse_filezilla_xml, parse_winscp_ini, plan_import,
@@ -201,6 +247,7 @@ pub enum Message {
     ToggleTheme,
     ToggleKeymap,
     ToggleZebraRows,
+    SetFontSize(ListFontSize),
     SetLanguage(Language),
     CopySelection,
     MoveSelection,
@@ -292,6 +339,7 @@ pub struct FerrumApp {
     system_dark: bool,
     keymap: KeymapProfile,
     zebra_rows: bool,
+    font_size: ListFontSize,
     lang: Language,
     drawer_expanded: bool,
     show_bookmarks: bool,
@@ -362,6 +410,7 @@ impl FerrumApp {
             start_dir.clone(),
         );
 
+        let prefs = UiSettings::load();
         let app = Self {
             registry,
             vault,
@@ -371,11 +420,12 @@ impl FerrumApp {
             left,
             right,
             active_pane: PaneId::Left,
-            theme_mode: ThemeMode::Auto,
+            theme_mode: prefs.theme_mode,
             system_dark: false,
-            keymap: KeymapProfile::Commander,
-            zebra_rows: false,
-            lang: Language::default(),
+            keymap: prefs.keymap,
+            zebra_rows: prefs.zebra_rows,
+            font_size: prefs.font_size,
+            lang: prefs.lang,
             drawer_expanded: false,
             show_bookmarks: false,
             bookmarks: Vec::new(),
@@ -442,6 +492,17 @@ impl FerrumApp {
         )
     }
 
+    fn save_settings(&self) {
+        UiSettings {
+            lang: self.lang,
+            theme_mode: self.theme_mode,
+            keymap: self.keymap,
+            zebra_rows: self.zebra_rows,
+            font_size: self.font_size,
+        }
+        .save();
+    }
+
     fn default_vault_path() -> String {
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
@@ -461,19 +522,28 @@ impl FerrumApp {
         match msg {
             Message::ToggleTheme => {
                 self.theme_mode = self.theme_mode.next_toggle(self.system_dark);
+                self.save_settings();
                 Task::none()
             }
             Message::ToggleKeymap => {
                 self.keymap = self.keymap.toggle();
+                self.save_settings();
                 self.status_toast = Some(format!("Keymap: {}", self.keymap.label()));
                 Task::none()
             }
             Message::ToggleZebraRows => {
                 self.zebra_rows = !self.zebra_rows;
+                self.save_settings();
+                Task::none()
+            }
+            Message::SetFontSize(size) => {
+                self.font_size = size;
+                self.save_settings();
                 Task::none()
             }
             Message::SetLanguage(lang) => {
                 self.lang = lang;
+                self.save_settings();
                 self.status_toast = Some(format!("Language: {}", lang.label()));
                 Task::none()
             }
@@ -561,6 +631,7 @@ impl FerrumApp {
             }
             Message::SetThemeMode(mode) => {
                 self.theme_mode = mode;
+                self.save_settings();
                 Task::none()
             }
             Message::NewFolderNameChanged(name) => {
@@ -1788,6 +1859,7 @@ impl FerrumApp {
                 p,
                 self.lang,
                 self.zebra_rows,
+                self.font_size,
             )
             .map(Message::Pane),
             panes::view_pane(
@@ -1796,6 +1868,7 @@ impl FerrumApp {
                 p,
                 self.lang,
                 self.zebra_rows,
+                self.font_size,
             )
             .map(Message::Pane),
         ]
@@ -2247,6 +2320,35 @@ impl FerrumApp {
                             .padding([4, 10])
                             .style(theme::ghost_button(p, self.zebra_rows))
                             .on_press(Message::ToggleZebraRows),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        row![
+                            text(self.lang.t("Font size:", "Schriftgröße:"))
+                                .size(12)
+                                .color(p.text_secondary)
+                                .width(Length::Fixed(130.0)),
+                            button(text(ListFontSize::Small.label(self.lang)).size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(
+                                    p,
+                                    self.font_size == ListFontSize::Small
+                                ))
+                                .on_press(Message::SetFontSize(ListFontSize::Small)),
+                            button(text(ListFontSize::Medium.label(self.lang)).size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(
+                                    p,
+                                    self.font_size == ListFontSize::Medium,
+                                ))
+                                .on_press(Message::SetFontSize(ListFontSize::Medium)),
+                            button(text(ListFontSize::Large.label(self.lang)).size(11))
+                                .padding([4, 10])
+                                .style(theme::ghost_button(
+                                    p,
+                                    self.font_size == ListFontSize::Large
+                                ))
+                                .on_press(Message::SetFontSize(ListFontSize::Large)),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
