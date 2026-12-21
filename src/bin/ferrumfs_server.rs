@@ -1,14 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use async_trait::async_trait;
+use chrono::Local;
 use libunftp::ServerBuilder;
 use libunftp::auth::{AuthenticationError, Authenticator, Credentials, UserDetail};
 use libunftp::options::PassiveHost;
@@ -103,6 +105,12 @@ impl ServerConfig {
         if self.bind_addr.trim().is_empty() {
             return Err("bind_addr darf nicht leer sein".into());
         }
+        if self.bind_addr.parse::<SocketAddr>().is_err() {
+            return Err(format!(
+                "Ungültige bind_addr '{}' (erwartet IP:PORT, z. B. 127.0.0.1:2121)",
+                self.bind_addr
+            ));
+        }
         if self.passive_ports.min == 0 || self.passive_ports.max <= self.passive_ports.min {
             return Err(format!(
                 "Ungültiger passive_ports Bereich: {}..{}",
@@ -133,9 +141,16 @@ impl ServerConfig {
         if self.users.is_empty() {
             return Err("Mindestens ein [[users]] Eintrag ist erforderlich".into());
         }
+        let mut seen_users = HashSet::new();
         for u in &self.users {
             if u.username.trim().is_empty() {
                 return Err("Benutzername darf nicht leer sein".into());
+            }
+            if !seen_users.insert(u.username.as_str()) {
+                return Err(format!(
+                    "Doppelter Benutzername '{}' in [[users]]",
+                    u.username
+                ));
             }
             if !u.anonymous && PasswordHash::new(&u.password_hash).is_err() {
                 return Err(format!(
@@ -175,12 +190,90 @@ impl fmt::Display for FerrumUser {
     }
 }
 
+const MAX_FAILED_ATTEMPTS: u32 = 5;
+const FAIL_WINDOW: Duration = Duration::from_secs(60);
+const LOCKOUT_DURATION: Duration = Duration::from_secs(300);
+
+fn audit_log(event: &str, detail: impl fmt::Display) {
+    let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
+    eprintln!("[{ts}] [{event}] {detail}");
+}
+
+#[derive(Debug, Clone)]
+struct FailRecord {
+    count: u32,
+    window_start: Instant,
+    blocked_until: Option<Instant>,
+}
+
+/// In-memory per-IP login rate limiter to slow down brute-force and Argon2id CPU DoS.
+#[derive(Debug)]
+struct LoginRateLimiter {
+    entries: Mutex<HashMap<IpAddr, FailRecord>>,
+}
+
+impl LoginRateLimiter {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn is_blocked(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rec) = guard.get_mut(&ip)
+            && let Some(until) = rec.blocked_until
+        {
+            if now < until {
+                return true;
+            }
+            rec.blocked_until = None;
+            rec.count = 0;
+            rec.window_start = now;
+        }
+        false
+    }
+
+    fn record_failure(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() > 1024 {
+            guard.retain(|_, r| {
+                r.blocked_until.is_some_and(|u| now < u)
+                    || now.duration_since(r.window_start) < FAIL_WINDOW
+            });
+        }
+        let rec = guard.entry(ip).or_insert(FailRecord {
+            count: 0,
+            window_start: now,
+            blocked_until: None,
+        });
+        if now.duration_since(rec.window_start) >= FAIL_WINDOW {
+            rec.count = 0;
+            rec.window_start = now;
+        }
+        rec.count += 1;
+        if rec.count >= MAX_FAILED_ATTEMPTS {
+            rec.blocked_until = Some(now + LOCKOUT_DURATION);
+            Some(LOCKOUT_DURATION)
+        } else {
+            None
+        }
+    }
+
+    fn record_success(&self, ip: IpAddr) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&ip);
+    }
+}
+
 /// Argon2id-backed authenticator configured from `ferrumfs-server.toml`.
-/// Uses a dummy hash on unknown usernames to prevent timing-based user enumeration.
+/// Uses a dummy hash on unknown usernames to prevent timing-based user enumeration,
+/// runs Argon2id off the Tokio worker pool, and enforces per-IP brute-force lockouts.
 #[derive(Debug)]
 struct ConfigAuthenticator {
     users: HashMap<String, UserEntry>,
     dummy_hash: String,
+    limiter: LoginRateLimiter,
 }
 
 impl ConfigAuthenticator {
@@ -191,6 +284,7 @@ impl ConfigAuthenticator {
         Self {
             users: map,
             dummy_hash,
+            limiter: LoginRateLimiter::new(),
         }
     }
 }
@@ -202,27 +296,67 @@ impl Authenticator<FerrumUser> for ConfigAuthenticator {
         username: &str,
         creds: &Credentials,
     ) -> Result<FerrumUser, AuthenticationError> {
+        let ip = creds.source_ip;
+        let now = Instant::now();
+        if self.limiter.is_blocked(ip, now) {
+            audit_log("AUTH_BLOCKED", format!("user={username} ip={ip}"));
+            return Err(AuthenticationError::BadPassword);
+        }
+
         let Some(entry) = self.users.get(username) else {
-            let candidate = creds.password.as_deref().unwrap_or("");
-            let _ = verify_password_hash(candidate, &self.dummy_hash);
+            let candidate = creds.password.clone().unwrap_or_default();
+            let dummy = self.dummy_hash.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || verify_password_hash(&candidate, &dummy)).await;
+            let locked = self.limiter.record_failure(ip, Instant::now());
+            audit_log(
+                "AUTH_FAIL",
+                format!(
+                    "user={username} ip={ip} reason=unknown{}",
+                    if locked.is_some() { " (locked)" } else { "" }
+                ),
+            );
             return Err(AuthenticationError::BadPassword);
         };
 
         if entry.anonymous {
+            self.limiter.record_success(ip);
+            audit_log(
+                "AUTH_OK",
+                format!("user={} ip={ip} (anonymous)", entry.username),
+            );
             return Ok(FerrumUser {
                 username: entry.username.clone(),
                 readonly: entry.readonly,
             });
         }
 
-        let password = creds
-            .password
-            .as_deref()
-            .ok_or(AuthenticationError::BadPassword)?;
+        let Some(password) = creds.password.clone() else {
+            let _ = self.limiter.record_failure(ip, Instant::now());
+            audit_log("AUTH_FAIL", format!("user={username} ip={ip} reason=empty"));
+            return Err(AuthenticationError::BadPassword);
+        };
 
-        verify_password_hash(password, &entry.password_hash)
-            .map_err(|_| AuthenticationError::BadPassword)?;
+        let stored = entry.password_hash.clone();
+        let verified =
+            tokio::task::spawn_blocking(move || verify_password_hash(&password, &stored))
+                .await
+                .map_err(|_| AuthenticationError::BadPassword)?;
 
+        if verified.is_err() {
+            let locked = self.limiter.record_failure(ip, Instant::now());
+            audit_log(
+                "AUTH_FAIL",
+                format!(
+                    "user={username} ip={ip} reason=bad_password{}",
+                    if locked.is_some() { " (locked)" } else { "" }
+                ),
+            );
+            return Err(AuthenticationError::BadPassword);
+        }
+
+        self.limiter.record_success(ip);
+        audit_log("AUTH_OK", format!("user={} ip={ip}", entry.username));
         Ok(FerrumUser {
             username: entry.username.clone(),
             readonly: entry.readonly,
@@ -330,14 +464,20 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<u64> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::put(
+        let label = format!("{:?}", path.as_ref());
+        let bytes = StorageBackend::put(
             fs.as_ref(),
             &libunftp::auth::DefaultUser,
             input,
             path,
             start_pos,
         )
-        .await
+        .await?;
+        audit_log(
+            "PUT",
+            format!("user={} path={label} bytes={bytes}", user.username),
+        );
+        Ok(bytes)
     }
 
     async fn del<P: AsRef<Path> + Send + fmt::Debug>(
@@ -347,7 +487,10 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<()> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::del(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
+        let label = format!("{:?}", path.as_ref());
+        StorageBackend::del(fs.as_ref(), &libunftp::auth::DefaultUser, path).await?;
+        audit_log("DEL", format!("user={} path={label}", user.username));
+        Ok(())
     }
 
     async fn mkd<P: AsRef<Path> + Send + fmt::Debug>(
@@ -357,7 +500,10 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<()> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::mkd(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
+        let label = format!("{:?}", path.as_ref());
+        StorageBackend::mkd(fs.as_ref(), &libunftp::auth::DefaultUser, path).await?;
+        audit_log("MKD", format!("user={} path={label}", user.username));
+        Ok(())
     }
 
     async fn rename<P: AsRef<Path> + Send + fmt::Debug>(
@@ -368,7 +514,14 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<()> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::rename(fs.as_ref(), &libunftp::auth::DefaultUser, from, to).await
+        let from_lbl = format!("{:?}", from.as_ref());
+        let to_lbl = format!("{:?}", to.as_ref());
+        StorageBackend::rename(fs.as_ref(), &libunftp::auth::DefaultUser, from, to).await?;
+        audit_log(
+            "RENAME",
+            format!("user={} from={from_lbl} to={to_lbl}", user.username),
+        );
+        Ok(())
     }
 
     async fn rmd<P: AsRef<Path> + Send + fmt::Debug>(
@@ -378,7 +531,10 @@ impl StorageBackend<FerrumUser> for PerUserFs {
     ) -> StorageResult<()> {
         Self::ensure_writable(user)?;
         let fs = self.backend_for(user)?;
-        StorageBackend::rmd(fs.as_ref(), &libunftp::auth::DefaultUser, path).await
+        let label = format!("{:?}", path.as_ref());
+        StorageBackend::rmd(fs.as_ref(), &libunftp::auth::DefaultUser, path).await?;
+        audit_log("RMD", format!("user={} path={label}", user.username));
+        Ok(())
     }
 
     async fn cwd<P: AsRef<Path> + Send + fmt::Debug>(
@@ -536,10 +692,11 @@ async fn run_cli() -> Result<(), String> {
     let auth = Arc::new(ConfigAuthenticator::new(cfg.users.clone()));
 
     let greeting: &'static str = Box::leak(cfg.greeting.clone().into_boxed_str());
+    let passive_end = cfg.passive_ports.max.saturating_add(1);
     let mut builder =
         ServerBuilder::with_authenticator(Box::new(move || storage_clone.clone()), auth)
             .greeting(greeting)
-            .passive_ports(cfg.passive_ports.min..cfg.passive_ports.max);
+            .passive_ports(cfg.passive_ports.min..passive_end);
 
     if let Some(ref host) = cfg.passive_host {
         let passive = if let Ok(ip) = host.parse::<Ipv4Addr>() {
@@ -647,5 +804,73 @@ root_dir = "./tmp"
 "#;
         let cfg2 = ServerConfig::from_toml_str(bad_hash).unwrap();
         assert!(cfg2.validate(false).is_err());
+    }
+
+    #[test]
+    fn test_config_rejects_duplicate_users_and_bad_bind_addr() {
+        let dup_users = r#"
+bind_addr = "127.0.0.1:2121"
+[[users]]
+username = "alice"
+anonymous = true
+root_dir = "./tmp-a"
+[[users]]
+username = "alice"
+anonymous = true
+root_dir = "./tmp-b"
+"#;
+        let cfg = ServerConfig::from_toml_str(dup_users).unwrap();
+        assert!(cfg.validate(false).is_err());
+
+        let bad_bind = r#"
+bind_addr = "not-a-socket-addr"
+[[users]]
+username = "anon"
+anonymous = true
+root_dir = "./tmp"
+"#;
+        let cfg2 = ServerConfig::from_toml_str(bad_bind).unwrap();
+        assert!(cfg2.validate(false).is_err());
+    }
+
+    #[test]
+    fn test_rate_limiter_blocks_and_resets() {
+        let limiter = LoginRateLimiter::new();
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        let t0 = Instant::now();
+        for _ in 0..(MAX_FAILED_ATTEMPTS - 1) {
+            assert!(limiter.record_failure(ip, t0).is_none());
+            assert!(!limiter.is_blocked(ip, t0));
+        }
+        assert!(limiter.record_failure(ip, t0).is_some());
+        assert!(limiter.is_blocked(ip, t0));
+        assert!(!limiter.is_blocked(ip, t0 + LOCKOUT_DURATION + Duration::from_secs(1)));
+
+        // Reset on success
+        limiter.record_failure(ip, t0);
+        limiter.record_success(ip);
+        assert!(!limiter.is_blocked(ip, t0));
+    }
+
+    #[test]
+    fn test_per_user_fs_enforces_readonly() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = UserEntry {
+            username: "reader".into(),
+            password_hash: String::new(),
+            root_dir: tmp.path().to_path_buf(),
+            readonly: true,
+            anonymous: true,
+        };
+        let fs = PerUserFs::from_users(&[entry]).unwrap();
+        let user = FerrumUser {
+            username: "reader".into(),
+            readonly: true,
+        };
+        assert!(rt.block_on(fs.mkd(&user, "/nope")).is_err());
+        assert!(rt.block_on(fs.del(&user, "/nope")).is_err());
+        assert!(rt.block_on(fs.rmd(&user, "/nope")).is_err());
+        assert!(rt.block_on(fs.rename(&user, "/a", "/b")).is_err());
     }
 }
