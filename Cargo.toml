@@ -10,7 +10,7 @@ default = []
 smb = []
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "signal", "sync", "time"] }
 async-trait = "0.1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

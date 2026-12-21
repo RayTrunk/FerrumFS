@@ -13,13 +13,14 @@ use async_trait::async_trait;
 use chrono::Local;
 use libunftp::ServerBuilder;
 use libunftp::auth::{AuthenticationError, Authenticator, Credentials, UserDetail};
-use libunftp::options::PassiveHost;
+use libunftp::options::{PassiveHost, Shutdown};
 use libunftp::storage::{
     Error as StorageError, ErrorKind, Fileinfo, Result as StorageResult, StorageBackend,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncRead;
 use unftp_sbe_fs::{Filesystem as FsBackend, Meta as FsMeta};
+use zeroize::Zeroizing;
 
 const DEFAULT_CONFIG_FILE: &str = "ferrumfs-server.toml";
 
@@ -80,6 +81,8 @@ pub struct ServerConfig {
     pub bind_addr: String,
     #[serde(default = "default_greeting")]
     pub greeting: String,
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
     #[serde(default)]
     pub passive_ports: PassivePorts,
     pub passive_host: Option<String>,
@@ -96,74 +99,75 @@ fn default_greeting() -> String {
     "FerrumFS FTP Server ready".into()
 }
 
+fn default_idle_timeout_secs() -> u64 {
+    600
+}
+
 impl ServerConfig {
     pub fn from_toml_str(input: &str) -> Result<Self, String> {
-        toml::from_str(input).map_err(|e| format!("Ungültige TOML-Konfiguration: {e}"))
+        toml::from_str(input).map_err(|e| format!("Invalid TOML configuration: {e}"))
     }
 
     pub fn validate(&self, check_paths: bool) -> Result<(), String> {
         if self.bind_addr.trim().is_empty() {
-            return Err("bind_addr darf nicht leer sein".into());
+            return Err("bind_addr must not be empty".into());
         }
         if self.bind_addr.parse::<SocketAddr>().is_err() {
             return Err(format!(
-                "Ungültige bind_addr '{}' (erwartet IP:PORT, z. B. 127.0.0.1:2121)",
+                "Invalid bind_addr '{}' (expected IP:PORT, e.g. 127.0.0.1:2121)",
                 self.bind_addr
             ));
         }
+        if self.idle_timeout_secs == 0 {
+            return Err("idle_timeout_secs must be greater than 0".into());
+        }
         if self.passive_ports.min == 0 || self.passive_ports.max <= self.passive_ports.min {
             return Err(format!(
-                "Ungültiger passive_ports Bereich: {}..{}",
+                "Invalid passive_ports range: {}..{}",
                 self.passive_ports.min, self.passive_ports.max
             ));
         }
         if let Some(ref host) = self.passive_host
             && host.trim().is_empty()
         {
-            return Err("passive_host darf nicht leer sein".into());
+            return Err("passive_host must not be empty".into());
         }
         if let Some(ref tls) = self.tls
             && check_paths
         {
             if !tls.cert_path.is_file() {
                 return Err(format!(
-                    "TLS-Zertifikat nicht gefunden: {}",
+                    "TLS certificate not found: {}",
                     tls.cert_path.display()
                 ));
             }
             if !tls.key_path.is_file() {
                 return Err(format!(
-                    "TLS-Schlüssel nicht gefunden: {}",
+                    "TLS private key not found: {}",
                     tls.key_path.display()
                 ));
             }
         }
         if self.users.is_empty() {
-            return Err("Mindestens ein [[users]] Eintrag ist erforderlich".into());
+            return Err("At least one [[users]] entry is required".into());
         }
         let mut seen_users = HashSet::new();
         for u in &self.users {
             if u.username.trim().is_empty() {
-                return Err("Benutzername darf nicht leer sein".into());
+                return Err("username must not be empty".into());
             }
             if !seen_users.insert(u.username.as_str()) {
-                return Err(format!(
-                    "Doppelter Benutzername '{}' in [[users]]",
-                    u.username
-                ));
+                return Err(format!("Duplicate username '{}' in [[users]]", u.username));
             }
             if !u.anonymous && PasswordHash::new(&u.password_hash).is_err() {
                 return Err(format!(
-                    "Benutzer '{}' hat keinen gültigen Argon2id password_hash (erzeuge einen mit --hash-password)",
+                    "User '{}' does not have a valid Argon2id password_hash (generate one with --hash-password)",
                     u.username
                 ));
             }
             if check_paths && !u.root_dir.exists() {
                 std::fs::create_dir_all(&u.root_dir).map_err(|e| {
-                    format!(
-                        "root_dir '{}' konnte nicht erstellt werden: {e}",
-                        u.root_dir.display()
-                    )
+                    format!("Failed to create root_dir '{}': {e}", u.root_dir.display())
                 })?;
             }
         }
@@ -569,15 +573,109 @@ fn default_config_template() -> &'static str {
     include_str!("../../ferrumfs-server.example.toml")
 }
 
+fn read_password_hidden() -> Result<Zeroizing<String>, String> {
+    #[cfg(windows)]
+    {
+        const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+        const ENABLE_ECHO_INPUT: u32 = 0x0004;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetStdHandle(n_std_handle: u32) -> *mut core::ffi::c_void;
+            fn GetConsoleMode(h_console_handle: *mut core::ffi::c_void, lp_mode: *mut u32) -> i32;
+            fn SetConsoleMode(h_console_handle: *mut core::ffi::c_void, dw_mode: u32) -> i32;
+        }
+        struct EchoGuard {
+            handle: *mut core::ffi::c_void,
+            orig_mode: u32,
+        }
+        impl Drop for EchoGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    SetConsoleMode(self.handle, self.orig_mode);
+                }
+            }
+        }
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let mut mode: u32 = 0;
+        let _guard = if unsafe { GetConsoleMode(handle, &mut mode) } != 0 {
+            unsafe {
+                SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT);
+            }
+            Some(EchoGuard {
+                handle,
+                orig_mode: mode,
+            })
+        } else {
+            None
+        };
+        let mut buf = Zeroizing::new(String::new());
+        io::stdin()
+            .lock()
+            .read_line(&mut buf)
+            .map_err(|e| format!("Failed to read password: {e}"))?;
+        if _guard.is_some() {
+            eprintln!();
+        }
+        Ok(buf)
+    }
+    #[cfg(unix)]
+    {
+        let echo_off = std::process::Command::new("stty")
+            .arg("-echo")
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let mut buf = Zeroizing::new(String::new());
+        let res = io::stdin()
+            .lock()
+            .read_line(&mut buf)
+            .map_err(|e| format!("Failed to read password: {e}"));
+        if echo_off {
+            let _ = std::process::Command::new("stty").arg("echo").status();
+            eprintln!();
+        }
+        res.map(|_| buf)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let mut buf = Zeroizing::new(String::new());
+        io::stdin()
+            .lock()
+            .read_line(&mut buf)
+            .map_err(|e| format!("Failed to read password: {e}"))?;
+        Ok(buf)
+    }
+}
+
+async fn shutdown_signal() -> Shutdown {
+    #[cfg(unix)]
+    {
+        let ctrl_c = tokio::signal::ctrl_c();
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        tokio::select! {
+            _ = ctrl_c => audit_log("SHUTDOWN", "received Ctrl+C"),
+            _ = term.recv() => audit_log("SHUTDOWN", "received SIGTERM"),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        audit_log("SHUTDOWN", "received Ctrl+C");
+    }
+    Shutdown::new().grace_period(Duration::from_secs(10))
+}
+
 fn print_help() {
     println!(
         "FerrumFS FTP/FTPS Server V.{} (c) R.Trunk (MIT)\n\n\
-         Verwendung:\n  \
-           ferrumfs-server [--config <pfad>]       Server starten (Default: ferrumfs-server.toml)\n  \
-           ferrumfs-server --init-config [pfad]    Beispiel-Konfiguration erzeugen\n  \
-           ferrumfs-server --check-config          Konfiguration prüfen ohne zu starten\n  \
-           ferrumfs-server --hash-password         Argon2id-Passwort-Hash für Config erzeugen\n  \
-           ferrumfs-server --help                  Diese Hilfe anzeigen",
+         Usage:\n  \
+           ferrumfs-server [--config <path>]       Start server (default: ferrumfs-server.toml)\n  \
+           ferrumfs-server --init-config [path]    Write an example configuration file\n  \
+           ferrumfs-server --check-config          Validate configuration without starting\n  \
+           ferrumfs-server --hash-password         Generate an Argon2id password hash\n  \
+           ferrumfs-server --help                  Show this help message\n  \
+           ferrumfs-server --version               Show version information",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -585,7 +683,7 @@ fn print_help() {
 #[tokio::main]
 async fn main() {
     if let Err(err) = run_cli().await {
-        eprintln!("Fehler: {err}");
+        eprintln!("Error: {err}");
         std::process::exit(1);
     }
 }
@@ -610,16 +708,12 @@ async fn run_cli() -> Result<(), String> {
                 return Ok(());
             }
             "--hash-password" => {
-                eprint!("Passwort eingeben: ");
+                eprint!("Enter password: ");
                 let _ = io::stderr().flush();
-                let mut buf = String::new();
-                io::stdin()
-                    .lock()
-                    .read_line(&mut buf)
-                    .map_err(|e| format!("Lesefehler: {e}"))?;
+                let buf = read_password_hidden()?;
                 let pw = buf.trim_end_matches(&['\r', '\n'][..]);
                 if pw.is_empty() {
-                    return Err("Leeres Passwort nicht erlaubt".into());
+                    return Err("Password must not be empty".into());
                 }
                 let hash = hash_password(pw)?;
                 println!("{hash}");
@@ -633,19 +727,19 @@ async fn run_cli() -> Result<(), String> {
                     .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE));
                 if dest.exists() {
                     return Err(format!(
-                        "Datei '{}' existiert bereits — nicht überschrieben",
+                        "File '{}' already exists — refusing to overwrite",
                         dest.display()
                     ));
                 }
                 std::fs::write(&dest, default_config_template())
-                    .map_err(|e| format!("Konnte '{}' nicht schreiben: {e}", dest.display()))?;
-                println!("Konfigurationsvorlage geschrieben: {}", dest.display());
+                    .map_err(|e| format!("Failed to write '{}': {e}", dest.display()))?;
+                println!("Wrote example config: {}", dest.display());
                 return Ok(());
             }
             "--config" | "-c" => {
                 let val = args
                     .get(i + 1)
-                    .ok_or_else(|| "Fehlender Pfad nach --config".to_string())?;
+                    .ok_or_else(|| "Missing path after --config".to_string())?;
                 config_path = PathBuf::from(val);
                 i += 1;
             }
@@ -653,9 +747,7 @@ async fn run_cli() -> Result<(), String> {
                 check_only = true;
             }
             other => {
-                return Err(format!(
-                    "Unbekannte Option: {other} (nutze --help für Hilfe)"
-                ));
+                return Err(format!("Unknown option: {other} (use --help for usage)"));
             }
         }
         i += 1;
@@ -665,24 +757,25 @@ async fn run_cli() -> Result<(), String> {
     std::fs::File::open(&config_path)
         .map_err(|e| {
             format!(
-                "Konfiguration '{}' nicht lesbar: {e} (nutze --init-config)",
+                "Cannot read config '{}': {e} (use --init-config to generate one)",
                 config_path.display()
             )
         })?
         .read_to_string(&mut content)
-        .map_err(|e| format!("Lesefehler bei '{}': {e}", config_path.display()))?;
+        .map_err(|e| format!("Failed to read '{}': {e}", config_path.display()))?;
 
     let cfg = ServerConfig::from_toml_str(&content)?;
     cfg.validate(true)?;
 
     if check_only {
         println!(
-            "OK: {} gültig ({} Benutzer, Bind: {}, Passiv: {}..={})",
+            "OK: {} is valid ({} users, bind: {}, passive: {}..={}, idle_timeout: {}s)",
             config_path.display(),
             cfg.users.len(),
             cfg.bind_addr,
             cfg.passive_ports.min,
-            cfg.passive_ports.max
+            cfg.passive_ports.max,
+            cfg.idle_timeout_secs
         );
         return Ok(());
     }
@@ -696,6 +789,8 @@ async fn run_cli() -> Result<(), String> {
     let mut builder =
         ServerBuilder::with_authenticator(Box::new(move || storage_clone.clone()), auth)
             .greeting(greeting)
+            .idle_session_timeout(cfg.idle_timeout_secs)
+            .shutdown_indicator(shutdown_signal())
             .passive_ports(cfg.passive_ports.min..passive_end);
 
     if let Some(ref host) = cfg.passive_host {
@@ -715,20 +810,21 @@ async fn run_cli() -> Result<(), String> {
 
     let server = builder
         .build()
-        .map_err(|e| format!("Server-Initialisierung fehlgeschlagen: {e}"))?;
+        .map_err(|e| format!("Server initialization failed: {e}"))?;
 
     println!(
-        "FerrumFS FTP{} Server V.{} läuft auf {} ({} Benutzer)",
+        "FerrumFS FTP{} Server V.{} listening on {} ({} users, idle timeout {}s)",
         if cfg.tls.is_some() { "S" } else { "" },
         env!("CARGO_PKG_VERSION"),
         cfg.bind_addr,
-        cfg.users.len()
+        cfg.users.len(),
+        cfg.idle_timeout_secs
     );
 
     server
         .listen(cfg.bind_addr)
         .await
-        .map_err(|e| format!("Server-Fehler: {e}"))?;
+        .map_err(|e| format!("Server error: {e}"))?;
     Ok(())
 }
 

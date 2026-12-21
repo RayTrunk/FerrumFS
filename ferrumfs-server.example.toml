@@ -8,6 +8,7 @@
 
 bind_addr = "127.0.0.1:2121"
 greeting = "FerrumFS FTP Server ready"
+idle_timeout_secs = 600
 
 # Passive mode port range (open these ports in your firewall for remote access)
 [passive_ports]

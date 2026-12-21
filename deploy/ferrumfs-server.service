@@ -1,0 +1,24 @@
+[Unit]
+Description=FerrumFS FTP/FTPS Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ferrumfs
+Group=ferrumfs
+ExecStart=/usr/local/bin/ferrumfs-server --config /etc/ferrumfs/ferrumfs-server.toml
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/ferrumfs
+
+[Install]
+WantedBy=multi-user.target
