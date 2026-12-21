@@ -219,22 +219,10 @@ pub fn view_pane<'a>(
     .spacing(6)
     .align_y(Alignment::Center);
 
-    // Breadcrumbs strip
-    let mut crumbs = row![].spacing(2).align_y(Alignment::Center);
-    for (i, (label, path)) in pane.breadcrumb_segments().into_iter().enumerate() {
-        if i > 0 {
-            crumbs = crumbs.push(text("›").size(12).color(palette.text_muted));
-        }
-        let btn = button(text(label).size(11))
-            .padding([2, 5])
-            .style(theme::ghost_button(palette, false))
-            .on_press(PaneMessage::Navigate(id, path));
-        crumbs = crumbs.push(btn);
-    }
-
     // Roots / quick drive switcher
+    let has_roots = pane.roots.len() > 1;
     let mut root_strip = row![].spacing(4).align_y(Alignment::Center);
-    if pane.roots.len() > 1 {
+    if has_roots {
         for r in &pane.roots {
             let active_root = pane.current_path.as_str().starts_with(r.as_str());
             root_strip = root_strip.push(
@@ -244,6 +232,23 @@ pub fn view_pane<'a>(
                     .on_press(PaneMessage::Navigate(id, r.clone())),
             );
         }
+    }
+
+    // Breadcrumbs strip (skip the root segment when the drive switcher already shows it)
+    let segments = pane.breadcrumb_segments();
+    let skip_root = usize::from(has_roots);
+    let sub_segments: Vec<_> = segments.into_iter().skip(skip_root).collect();
+    let has_sub_crumbs = !sub_segments.is_empty();
+    let mut crumbs = row![].spacing(2).align_y(Alignment::Center);
+    for (i, (label, path)) in sub_segments.into_iter().enumerate() {
+        if i > 0 {
+            crumbs = crumbs.push(text("›").size(12).color(palette.text_muted));
+        }
+        let btn = button(text(label).size(11))
+            .padding([2, 5])
+            .style(theme::ghost_button(palette, false))
+            .on_press(PaneMessage::Navigate(id, path));
+        crumbs = crumbs.push(btn);
     }
 
     // Editable path input
@@ -416,8 +421,23 @@ pub fn view_pane<'a>(
             .style(move |_| theme::hairline(palette))
     };
 
+    let nav_strip = if has_roots && has_sub_crumbs {
+        row![
+            root_strip,
+            container(Space::new(Length::Fixed(1.0), Length::Fixed(14.0)))
+                .style(move |_| theme::hairline(palette)),
+            crumbs,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+    } else if has_roots {
+        row![root_strip].align_y(Alignment::Center)
+    } else {
+        row![crumbs].align_y(Alignment::Center)
+    };
+
     let content = column![
-        container(column![header_row, row![root_strip, crumbs].spacing(8), path_bar].spacing(6))
+        container(column![header_row, nav_strip, path_bar].spacing(6))
             .padding([8, 10])
             .style(move |_| theme::toolbar_bg(palette)),
         divider(),
